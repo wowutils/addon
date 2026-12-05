@@ -282,6 +282,38 @@ describe("roll types (R49, R78) and the host's flip", function()
   end)
 end)
 
+describe("who reserved, for the missing list and the !sr answer (R79)", function()
+  local function itemText(itemId) return "[item " .. itemId .. "]" end
+
+  it("counts a first name alone on the list for nobody when two members have that first name", function()
+    local ns = hostInRaid()
+    WowStub.units.raid6 = { "Tamsin", "Rook" }
+    local list = WowUtilsDB.localData.reserves.lists.K7Q2MX
+    list.entries[1].name = "Tamsin"
+    local F, rosterNames = ns.reservesFormat, ns.reserves.internal.rosterNames()
+    assert.same({ "Me Self", "Rowzy Forsen", "Tamsin Vale", "Ola Nordmann", "Tamsin Rook" }, F.FindMissing(list, rosterNames))
+    assert.same({ "You have no reserves on K7Q2MX." }, F.BuildSrReply(list, "Tamsin Rook", itemText, rosterNames))
+  end)
+
+  it("counts a first name alone when only one member has it", function()
+    local ns = hostInRaid()
+    local list = WowUtilsDB.localData.reserves.lists.K7Q2MX
+    list.entries[1].name = "Tamsin"
+    local F, rosterNames = ns.reservesFormat, ns.reserves.internal.rosterNames()
+    assert.same({ "Me Self", "Rowzy Forsen", "Ola Nordmann" }, F.FindMissing(list, rosterNames))
+    assert.same({ "Your reserves on K7Q2MX: [item 17078] +20" }, F.BuildSrReply(list, "Tamsin Vale", itemText, rosterNames))
+  end)
+
+  it("matches the exact name only without the group's names", function()
+    local ns = hostInRaid()
+    local list = WowUtilsDB.localData.reserves.lists.K7Q2MX
+    list.entries[1].name = "Tamsin"
+    local F = ns.reservesFormat
+    assert.same({ "You have no reserves on K7Q2MX." }, F.BuildSrReply(list, "Tamsin Vale", itemText))
+    assert.same({ "Your reserves on K7Q2MX: [item 17078] +20" }, F.BuildSrReply(list, "Tamsin", itemText))
+  end)
+end)
+
 describe("rolls that don't count", function()
   it("ignores out of range rolls, a second roll and rolls after the window, with a log line", function()
     local ns = hostInRaid()
@@ -356,6 +388,15 @@ describe("a roll's life", function()
     assert.equals(1, closed)
     assert.same({ "Tamsin Vale SR 87+20" }, order(ns))
   end)
+
+  it("queues no second close when the host ends the roll twice in one frame", function()
+    local ns = hostInRaid()
+    ns.reserves.rolls.StartRoll(drapeLink, 20)
+    ns.reserves.rolls.EndRoll()
+    local queued = #WowStub.timers
+    ns.reserves.rolls.EndRoll()
+    assert.equals(queued, #WowStub.timers)
+  end)
 end)
 
 describe("the raider's buttons", function()
@@ -393,6 +434,24 @@ describe("the raider's buttons", function()
     assert.is_true(ns.reserves.rolls.Pick("MS"))
     assert.same({ { 1, 100 } }, ns.randomRolls)
     assert.same({ { msgType = "Z", payload = "1765313000-1^MS" } }, ns.sent)
+  end)
+
+  it("sends the MS pick even when the raider's copy of the list lacks their reserve", function()
+    local ns = raider("Bob", "Smith")
+    table.remove(WowUtilsDB.localData.reserves.lists.K7Q2MX.entries, 2) -- an older copy, before Bob reserved
+    offer(ns)
+    assert.is_false(ns.reserves.rolls.GetOffered().reserved)
+    assert.is_true(ns.reserves.rolls.Pick("MS"))
+    assert.same({ { msgType = "Z", payload = "1765313000-1^MS" } }, ns.sent)
+    local pick = ns.sent[1].payload
+
+    -- the host's copy has the reserve: without the pick Bob's 1-100 would count as SR
+    local host = hostInRaid()
+    host.reserves.rolls.StartRoll(drapeLink, 20)
+    assert.equals("1765313000-1", host.reserves.rolls.GetSession().id)
+    roll(host, "Bob Smith rolls 85 (1-100)")
+    host.reserves.OnGroupMessage("Z", pick, "RAID", "Bob Smith")
+    assert.same({ "Bob Smith MS 85+0" }, order(host))
   end)
 
   it("rolls 1-99 for OS, which the server's line says by itself (R78)", function()
@@ -577,6 +636,9 @@ describe("award broadcast (R5, R77)", function()
     local count = 0
     for _ in pairs(WowUtilsDB.localData.awards) do count = count + 1 end
     assert.equals(2, count)
+    local text = logText()
+    assert.matches("wasn't stored: outside the 30 day window", text, 1, true)
+    assert.matches("wasn't stored: too far in the future", text, 1, true)
   end)
 
   it("makes room by dropping a loot master's oldest award past their cap", function()
@@ -608,6 +670,54 @@ describe("award broadcast (R5, R77)", function()
     for id in pairs(awards) do if id ~= "own" then awards[id] = nil end end
     ns.reserves.OnGuildAward(payload(ns), "Rowzy Forsen", "6000-0B0B0B0B")
     assert.same({ "own" }, (function() local ids = {} for id in pairs(awards) do table.insert(ids, id) end return ids end)())
+  end)
+
+  ---a broadcast award from one sender, with an id under the loot master GUID it claims
+  local function heard(ns, guidHex, at, sender)
+    local id = string.format("Player-6000-%s:%d:17078:1", guidHex, at)
+    ns.reserves.OnGuildAward(payload(ns, { id = id, at = at }), sender, "6000-" .. guidHex)
+    return id
+  end
+
+  it("caps each sender, so one sender naming many loot masters can't push out another's awards", function()
+    local ns = newAddon()
+    local F = ns.reservesFormat
+    F.maxAwards = 4
+    F.maxHeardPerSender = 2
+    local real = heard(ns, "0B0B0B0B", NOW - 600, "Rowzy Forsen")
+    for i = 1, 4 do heard(ns, string.format("EEEE000%d", i), NOW - 10 + i, "Evil Guy") end
+    local awards = WowUtilsDB.localData.awards
+    local fromEvil = {}
+    for id, a in pairs(awards) do if a.heardFrom == "evil-guy" then table.insert(fromEvil, id) end end
+    table.sort(fromEvil)
+    assert.is_table(awards[real])
+    assert.same({ string.format("Player-6000-EEEE0003:%d:17078:1", NOW - 7), string.format("Player-6000-EEEE0004:%d:17078:1", NOW - 6) }, fromEvil)
+  end)
+
+  it("never lets an award older than all of a sender's kept ones push one out", function()
+    local ns = newAddon()
+    ns.reservesFormat.maxHeardPerSender = 2
+    local a = heard(ns, "0B0B0B0B", NOW - 60, "Rowzy Forsen")
+    local b = heard(ns, "0C0C0C0C", NOW - 30, "Rowzy Forsen")
+    local old = heard(ns, "0D0D0D0D", NOW - 29 * DAY, "Rowzy Forsen")
+    local awards = WowUtilsDB.localData.awards
+    assert.is_table(awards[a])
+    assert.is_table(awards[b])
+    assert.is_nil(awards[old])
+    assert.matches("wasn't stored: older than every award kept", logText(), 1, true)
+  end)
+
+  it("never lets an award older than every heard one push one out of a full log", function()
+    local ns = newAddon()
+    ns.reservesFormat.maxAwards = 2
+    local a = heard(ns, "0B0B0B0B", NOW - 60, "Rowzy Forsen")
+    local b = heard(ns, "0C0C0C0C", NOW - 30, "Bob Smith")
+    local old = heard(ns, "0D0D0D0D", NOW - 29 * DAY, "Ola Nordmann")
+    local awards = WowUtilsDB.localData.awards
+    assert.is_table(awards[a])
+    assert.is_table(awards[b])
+    assert.is_nil(awards[old])
+    assert.matches("wasn't stored: older than every award kept", logText(), 1, true)
   end)
 
   it("ignores an award whose id names another loot master than the sender", function()

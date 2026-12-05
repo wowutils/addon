@@ -7,8 +7,8 @@ local addon_name, ns = ...
 --
 -- The host is the only one who decides anything. A roll counts from the server's own roll line, read
 -- with the client's RANDOM_ROLL_RESULT format: 1-99 is OS (R78), 1-100 is SR for a reserver, else MS.
--- The SR+ comes from the host's list. A raider's button only sends a pick when a reserver rolls MS,
--- which can never be more than a plain /roll counts as.
+-- The SR+ comes from the host's list. A raider's button only sends a pick for MS, which can never be
+-- more than a plain /roll counts as.
 --
 -- Master loot, RandomRoll and the instance lookup have never run on Forever here. Each is called only
 -- when the client has it (decision 22) and leaves a line in the saved log (R68).
@@ -198,7 +198,7 @@ end
 
 ---Stops counting rolls now, the roll closes after the grace.
 function rolls.EndRoll()
-  if not session or session.closed or GetTime() > session.endsAt then return end
+  if not session or session.closed or GetTime() >= session.endsAt then return end
   session.endsAt = GetTime()
   private.scheduleClose(session)
   private.refresh()
@@ -256,8 +256,9 @@ shared.handlers[types.rollStart] = function(data, sender)
   if ns.gui and ns.gui.ShowRaiderRoll then ns.gui:ShowRaiderRoll() end
 end
 
----A raider's button, the same server roll /roll does: SR and MS roll 1-100, OS rolls 1-99 (R78). Only a
----reserver rolling MS tells the host, a 1-100 roll of theirs would count as SR otherwise.
+---A raider's button, the same server roll /roll does: SR and MS roll 1-100, OS rolls 1-99 (R78). MS tells
+---the host, whatever our copy of the list says: the host's copy decides whether a 1-100 roll is SR, and
+---it may have a reserve ours lacks.
 ---@param choice "SR"|"MS"|"OS"
 ---@return boolean ok
 function rolls.Pick(choice)
@@ -270,7 +271,7 @@ function rolls.Pick(choice)
     return false
   end
   roll.picked = choice
-  if choice == "MS" and roll.reserved then
+  if choice == "MS" then
     ns.communication.SendGroupMessage(types.rollChoice, sformat("%s^MS", roll.id), { subKey = roll.id })
   end
   logOnce("rollPicked", "first roll button used: %s", choice)

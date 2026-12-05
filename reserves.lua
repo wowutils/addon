@@ -634,7 +634,7 @@ do
     if GetTime() - (lastAnswered[slug] or -cooldown) < cooldown then return end
     lastAnswered[slug] = GetTime()
     logOnce("whisper", "answering !sr from '%s'", sender)
-    private.sendChat(F.BuildSrReply(ns.reserves.GetActiveList(), sender, private.itemText), "WHISPER", sender)
+    private.sendChat(F.BuildSrReply(ns.reserves.GetActiveList(), sender, private.itemText, private.rosterNames()), "WHISPER", sender)
   end
 end
 
@@ -765,7 +765,7 @@ function ns.reserves.SlashCommand(args)
   elseif command == "test" then
     -- the "!sr" answer for a name (default: us), printed instead of whispered
     local name = rest ~= "" and rest or ns.me.name
-    private.sendChat(F.BuildSrReply(ns.reserves.GetActiveList(), name, private.itemText), nil)
+    private.sendChat(F.BuildSrReply(ns.reserves.GetActiveList(), name, private.itemText, private.rosterNames()), nil)
   elseif command == "log" then
     local lines = WowUtilsDB.localData.softresLog or {}
     ns.gui:ShowDetail("Soft reserve log", #lines > 0 and tconcat(lines, "\n") or "Nothing logged yet.")

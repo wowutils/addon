@@ -66,6 +66,9 @@ ns.reservesFormat = {
   maxResultsBytes = 256*1024,
   maxAwards = 2000, -- awards held at once, past it the oldest heard award makes room
   maxHeardPerLootMaster = 200, -- heard awards kept per loot master, past it their oldest makes room
+  -- heard awards kept per sender the client named, past it their oldest makes room. the loot master in
+  -- an award's id is whatever the sender wrote, the sender's name is what the client vouches for
+  maxHeardPerSender = 200,
   heardFutureSlack = 60*60, -- a heard award may be this far ahead of our clock, never more
   maxPresenceMembers = 120, -- a 40 player raid swapping people over a night stays well below it
   rollChoiceGrace = 5, -- seconds a choice may arrive after the roll window closed, addon messages queue
@@ -566,19 +569,20 @@ end
 
 ---@param list wowutils_reserveList
 ---@param name string
+---@param groupNames string[]? everyone in the group, see MatchesReserver. without it only the exact name counts
 ---@return {itemId:number, bonus:number}[] soft
 ---@return wowutils_reserveHard[] hard held for this character
-function F.GetNameReserves(list, name)
+function F.GetNameReserves(list, name, groupNames)
   local soft, hard = {}, {}
   for _, entry in ipairs(list.entries) do
-    if ns.helpers.IsSameCharacterName(entry.name, name) then
+    if F.MatchesReserver(entry.name, name, groupNames) then
       for _, item in ipairs(entry.items) do
         tinsert(soft, item)
       end
     end
   end
   for _, h in ipairs(list.hard) do
-    if h["for"] and ns.helpers.IsSameCharacterName(h["for"], name) then
+    if h["for"] and F.MatchesReserver(h["for"], name, groupNames) then
       tinsert(hard, h)
     end
   end
@@ -586,6 +590,7 @@ function F.GetNameReserves(list, name)
 end
 
 ---Raid members with no reserve on the list. Hard reserves held for someone don't count, they didn't pick those.
+---A first name alone on the list counts only for the one member with that first name (R79).
 ---@param list wowutils_reserveList
 ---@param rosterNames string[]
 ---@return string[]
@@ -594,7 +599,7 @@ function F.FindMissing(list, rosterNames)
   for _, rosterName in ipairs(rosterNames) do
     local found = false
     for _, entry in ipairs(list.entries) do
-      if #entry.items > 0 and ns.helpers.IsSameCharacterName(entry.name, rosterName) then
+      if #entry.items > 0 and F.MatchesReserver(entry.name, rosterName, rosterNames) then
         found = true
         break
       end
@@ -647,12 +652,13 @@ end
 ---@param list wowutils_reserveList?
 ---@param name string who asked
 ---@param itemText fun(itemId:number):string link or name for an item
+---@param groupNames string[]? everyone in the group, see MatchesReserver
 ---@return string[] lines
-function F.BuildSrReply(list, name, itemText)
+function F.BuildSrReply(list, name, itemText, groupNames)
   if not list then
     return { "No reserve list is active right now." }
   end
-  local soft, hard = F.GetNameReserves(list, name)
+  local soft, hard = F.GetNameReserves(list, name, groupNames)
   if #soft == 0 and #hard == 0 then
     return { sformat("You have no reserves on %s.", list.code) }
   end
@@ -1121,57 +1127,80 @@ function F.StoreAward(awards, award)
   return true
 end
 
----the oldest heard award, of one loot master when a GUID is given
+---the oldest heard award the filter takes, skipping ids already making room
 ---@param awards table<string, wowutils_award>
----@param guid string?
+---@param skip table<string, boolean>
+---@param takes (fun(id:string, award:wowutils_award):boolean)?
 ---@return string? id
----@return number count heard awards counted (of that loot master)
-function private.oldestHeard(awards, guid)
-  local oldestId, oldestAt, count = nil, math.huge, 0
+---@return number? at its time
+---@return number count heard awards counted
+function private.oldestHeard(awards, skip, takes)
+  local oldestId, oldestAt, count = nil, nil, 0
   for id, award in pairs(awards) do
-    if type(award) == "table" and award.heardFrom and (not guid or id:sub(1, #guid + 1) == guid .. ":") then
+    if type(award) == "table" and award.heardFrom and not skip[id] and (not takes or takes(id, award)) then
       count = count + 1
-      if (award.at or 0) < oldestAt then
-        oldestId, oldestAt = id, award.at or 0
+      local at = award.at or 0
+      if not oldestAt or at < oldestAt or (at == oldestAt and id < oldestId) then
+        oldestId, oldestAt = id, at
       end
     end
   end
-  return oldestId, count
+  return oldestId, oldestAt, count
 end
 
 ---Stores an award a guildmate broadcast (R5, R77), once per id. heardFrom is the sender the game
 ---client vouched for, which the bridge uploads so the server can check the loot master. Awards from
----outside the 30 day window or from the future are refused; past a loot master's cap or the log's cap
----the oldest heard award makes room, our own awards are never evicted.
+---outside the 30 day window or from the future are refused. Past the sender's cap, the loot master's
+---cap or the log's cap, the oldest heard award in that cap makes room, and only for a newer award: an
+---award older than every one kept there is refused. Our own awards are never evicted. A refusal
+---changes nothing.
 ---@param awards table<string, wowutils_award>
 ---@param award wowutils_award as ParseAward returns it
 ---@param heardFrom string the sender's slug
 ---@param now number server time
 ---@return boolean stored
 ---@return string? reason why not
----@return string? evicted id of the award that made room
+---@return string? evicted ids of the awards that made room, comma separated
 function F.StoreHeardAward(awards, award, heardFrom, now)
   if awards[award.id] then return false, "already stored" end
-  if award.at < now - F.awardKeepTime or award.at > now + F.heardFutureSlack then
-    return false, sformat("its time %d is outside the 30 day window", award.at)
+  -- every reason starts with two words of its own, the log keys its lines on them
+  if award.at < now - F.awardKeepTime then
+    return false, sformat("outside the 30 day window, its time %d", award.at)
   end
-  local guid = award.id:match("^(.-):")
-  local evicted
-  local oldestOfGuid, guidCount = private.oldestHeard(awards, guid)
-  if guidCount >= F.maxHeardPerLootMaster then
-    evicted = oldestOfGuid
-  else
-    local count = 0
-    for _ in pairs(awards) do count = count + 1 end
-    if count >= F.maxAwards then
-      evicted = private.oldestHeard(awards)
-      if not evicted then return false, "the award log is full of our own awards" end
-    end
+  if award.at > now + F.heardFutureSlack then
+    return false, sformat("too far in the future, its time %d", award.at)
   end
-  if evicted then awards[evicted] = nil end
+  local prefix = award.id:match("^(.-):") .. ":"
+  local skip, evicted = {}, {}
+  ---makes room in one cap when it's full, by its oldest award
+  ---@return string? reason why not
+  local function makeRoom(cap, what, takes)
+    local id, at, count = private.oldestHeard(awards, skip, takes)
+    if count < cap or not id then return nil end
+    if award.at <= at then return sformat("older than every award kept %s", what) end
+    skip[id] = true
+    tinsert(evicted, id)
+    return nil
+  end
+  local reason = makeRoom(F.maxHeardPerSender, "from this sender", function(_, kept) return kept.heardFrom == heardFrom end)
+    or makeRoom(F.maxHeardPerLootMaster, "from this loot master", function(id) return id:sub(1, #prefix) == prefix end)
+  if reason then return false, reason end
+  local count = 0
+  for id in pairs(awards) do
+    if not skip[id] then count = count + 1 end
+  end
+  if count >= F.maxAwards then
+    -- the log's cap counts our own awards too, only heard ones make room
+    local id, at = private.oldestHeard(awards, skip)
+    if not id then return false, "the award log is full of our own awards" end
+    if award.at <= at then return false, "older than every award kept in the full log" end
+    skip[id] = true
+    tinsert(evicted, id)
+  end
+  for _, id in ipairs(evicted) do awards[id] = nil end
   award.heardFrom = heardFrom
   awards[award.id] = award
-  return true, nil, evicted
+  return true, nil, #evicted > 0 and table.concat(evicted, ", ") or nil
 end
 
 ---Our own awards of one list, oldest first (R77: a results string carries only the host's awards).
