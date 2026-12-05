@@ -111,6 +111,8 @@ end
 
 ---@class wowutilsLocalData
 ---@field lootWindows table<string, wowutilsLocalData_lootWindowData>
+---@field reserves wowutils_reservesStore soft reserve lists, forever only
+---@field awards table<string, wowutils_award> award log (formats.md F4), keyed by award id, forever only
 
 ---@class wowutilsLocalData_lootWindowData
 ---@field seen number
@@ -291,7 +293,7 @@ WowUtilsDB = WowUtilsDB or {
     notifications = CopyTable(notificationDefaults),
     craftingOrders = ns.IsRetail and CopyTable(craftingOrderDefaults) or nil,
   },
-  localData = { lootWindows = {} },
+  localData = { lootWindows = {}, reserves = { lists = {} }, awards = {} },
 }
 
 WowUtilsDB.lastClient = WOW_PROJECT_ID
@@ -407,6 +409,17 @@ if not WowUtilsDB.localData then
 end
 if not WowUtilsDB.localData.lootWindows then -- installs from before lootWindows existed
   WowUtilsDB.localData.lootWindows = {}
+end
+-- soft reserves, back-filled like everything above. localData never goes out to guildmates, so
+-- neither dbVersion nor configVersion has to move for these
+if not WowUtilsDB.localData.reserves then
+  WowUtilsDB.localData.reserves = { lists = {} }
+end
+if not WowUtilsDB.localData.reserves.lists then
+  WowUtilsDB.localData.reserves.lists = {}
+end
+if not WowUtilsDB.localData.awards then
+  WowUtilsDB.localData.awards = {}
 end
 ---@type wowutils_ownChar|wowutils_ownChar_forever
 local charDB = WowUtilsDB.ownCharacters[ns.me.guid]
@@ -973,6 +986,11 @@ do
     end
     for k in pairs(toDelete) do
       WowUtilsDB.localData.lootWindows[k] = nil
+    end
+    -- awards wait for the bridge (or a results paste) far longer than loot windows do
+    local prunedAwards = ns.reservesFormat.PruneAwards(WowUtilsDB.localData.awards, GetServerTime())
+    if prunedAwards > 0 then
+      ns.Debug.print("removed %s award(s) older than 30 days", prunedAwards)
     end
   end
 end

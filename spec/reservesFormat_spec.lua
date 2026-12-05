@@ -1,0 +1,269 @@
+-- reservesFormat.lua and the name helpers, against the fixtures formats.md shows (F3, F4, F5).
+-- spec/fixtures/reserves-list.wul1.txt was written by node's zlib, the way the site will write it.
+
+local HOUR = 60 * 60
+local DAY = 24 * HOUR
+
+local function newAddon()
+  WowStub.reset()
+  return WowStub.load({}, { "enums.lua", "helpers.lua", "reservesFormat.lua" })
+end
+
+local function fixtureList(ns)
+  local raw = assert(ns.reservesFormat.DecodeJson(WowStub.readFile("spec/fixtures/reserves-list.json")))
+  return assert(ns.reservesFormat.ParseList(raw))
+end
+
+local function itemText(itemId)
+  local names = { [17078] = "[Sapphiron Drape]" }
+  return names[itemId] or ("[item " .. itemId .. "]")
+end
+
+describe("name normalizer", function()
+  local ns
+  before_each(function() ns = newAddon() end)
+
+  it("gives one slug for every way a two part name is written", function()
+    local normalize = ns.helpers.NormalizeCharacterName
+    assert.equals("tamsin-vale", normalize("Tamsin Vale"))
+    assert.equals("tamsin-vale", normalize("Tamsin-Vale"))
+    assert.equals("tamsin-vale", normalize("tamsin vale"))
+    assert.equals("tamsin-vale", normalize("  Tamsin   Vale "))
+    assert.equals("tamsin-vale", normalize("Tamsin - Vale"))
+  end)
+
+  it("keeps a first name alone and rejects nothing at all", function()
+    local normalize = ns.helpers.NormalizeCharacterName
+    assert.equals("tamsin", normalize("Tamsin"))
+    assert.is_nil(normalize(""))
+    assert.is_nil(normalize("  - "))
+    assert.is_nil(normalize(nil))
+    assert.is_nil(normalize(12))
+  end)
+
+  it("matches a first name alone against the full name, never two different surnames", function()
+    local same = ns.helpers.IsSameCharacterName
+    assert.is_true(same("Tamsin-Vale", "tamsin vale"))
+    assert.is_true(same("Tamsin", "Tamsin Vale"))
+    assert.is_true(same("Tamsin Vale", "tamsin"))
+    assert.is_false(same("Tamsin Vale", "Tamsin Rook"))
+    assert.is_false(same("Tamsin", "Rowzy"))
+    assert.is_false(same(nil, "Tamsin"))
+  end)
+end)
+
+describe("data.lua reserves (F3)", function()
+  local ns
+  before_each(function() ns = newAddon() end)
+
+  it("reads the fixture list with every field", function()
+    local data = dofile("spec/fixtures/data-v5.lua")
+    local lists, problems = ns.reservesFormat.ReadDataReserves(data)
+    assert.same({}, problems)
+    assert.equals(1, #lists)
+    assert.same({
+      code = "K7Q2MX",
+      raidSlug = "onyxias-lair",
+      nightId = "6b1377...",
+      startsAt = 1765310400,
+      locksAt = 1765310400,
+      perCharacter = 1,
+      entries = {
+        { name = "Tamsin Vale", class = "WARRIOR", items = { { itemId = 17078, bonus = 20 } } },
+      },
+      hard = { { itemId = 18423, ["for"] = "Rowzy Forsen", note = "Raid leader for the buff" } },
+    }, lists[1])
+  end)
+
+  it("reads v4 data as no lists, without complaint", function()
+    local lists, problems = ns.reservesFormat.ReadDataReserves(dofile("spec/fixtures/data-v4.lua"))
+    assert.same({}, lists)
+    assert.same({}, problems)
+  end)
+
+  it("skips the reserves of an envelope newer than it knows", function()
+    local data = dofile("spec/fixtures/data-v5.lua")
+    data.schemaVersion = 6
+    assert.is_nil((ns.reservesFormat.ReadDataReserves(data)))
+  end)
+
+  it("drops broken entries one by one and keeps the rest of the list", function()
+    local list = ns.reservesFormat.ParseList({
+      code = "ABC123",
+      entries = {
+        { name = "", items = { { itemId = 1 } } },
+        { name = "Rowzy Forsen", class = "warrior", items = { { itemId = 0 }, { itemId = 19019, bonus = -5 }, { itemId = 1.5 } } },
+        "not an entry",
+      },
+      hard = { { itemId = "x" }, { itemId = 18423, note = "|cffff0000red|r note" } },
+    })
+    assert.equals(1, #list.entries)
+    assert.equals("Rowzy Forsen", list.entries[1].name)
+    assert.is_nil(list.entries[1].class) -- not a class token
+    assert.same({ { itemId = 19019, bonus = 0 } }, list.entries[1].items)
+    assert.equals(1, #list.hard)
+    -- a "|" would start a chat escape in the drop announce
+    assert.equals("cffff0000redr note", list.hard[1].note)
+  end)
+
+  it("refuses a list without a usable code", function()
+    assert.is_nil((ns.reservesFormat.ParseList({ entries = {} })))
+    assert.is_nil((ns.reservesFormat.ParseList({ code = "has space" })))
+  end)
+end)
+
+describe("WUL paste string (F5)", function()
+  local ns
+  before_each(function() ns = newAddon() end)
+
+  it("reads the string node's zlib wrote for the fixture", function()
+    local list = assert(ns.reservesFormat.DecodeListString(WowStub.readFile("spec/fixtures/reserves-list.wul1.txt")))
+    assert.same(fixtureList(ns), list)
+  end)
+
+  it("round trips a list through encode and decode", function()
+    local list = fixtureList(ns)
+    local str = ns.reservesFormat.EncodeListString(list)
+    assert.equals("WUL1:", str:sub(1, 5))
+    assert.same(list, (ns.reservesFormat.DecodeListString(str)))
+  end)
+
+  it("reads a string that got wrapped over lines when copied", function()
+    local str = WowStub.readFile("spec/fixtures/reserves-list.wul1.txt")
+    local wrapped = "  " .. str:sub(1, 40) .. "\n" .. str:sub(41, 90) .. "\r\n" .. str:sub(91) .. "  "
+    assert.same(fixtureList(ns), (ns.reservesFormat.DecodeListString(wrapped)))
+  end)
+
+  it("refuses a newer version whole and says to update", function()
+    local body = ns.reservesFormat.EncodeListString(fixtureList(ns)):sub(6)
+    local list, err = ns.reservesFormat.DecodeListString("WUL2:" .. body)
+    assert.is_nil(list)
+    assert.matches("Update the WowUtils addon", err, 1, true)
+  end)
+
+  it("refuses results strings and damaged lists with their own message", function()
+    local list, err = ns.reservesFormat.DecodeListString("WUR1:abc")
+    assert.is_nil(list)
+    assert.equals("That isn't a WowUtils reserve list.", err)
+    list, err = ns.reservesFormat.DecodeListString("WUL1:bm90IHpsaWI=")
+    assert.is_nil(list)
+    assert.equals("That reserve list string is damaged.", err)
+  end)
+end)
+
+describe("active list (R50)", function()
+  local ns, F
+  local T = 1765310400
+  before_each(function()
+    ns = newAddon()
+    F = ns.reservesFormat
+  end)
+
+  local function lists(...)
+    local t = {}
+    for _, spec in ipairs({ ... }) do
+      t[spec[1]] = { code = spec[1], startsAt = spec[2], entries = {}, hard = {} }
+    end
+    return t
+  end
+
+  it("picks the list whose night covers now", function()
+    local l = lists({ "A", T }, { "OLD", T - 3 * DAY })
+    assert.equals("A", F.SelectDefaultCode(l, T + HOUR))
+    assert.equals("A", F.SelectDefaultCode(l, T - HOUR)) -- lead time before the start
+    assert.equals("A", F.SelectDefaultCode(l, T + 8 * HOUR)) -- 6 hours plus 2 of grace
+  end)
+
+  it("picks nothing outside every night window", function()
+    local l = lists({ "A", T }, { "NOTIME" })
+    assert.is_nil(F.SelectDefaultCode(l, T - 3 * HOUR))
+    assert.is_nil(F.SelectDefaultCode(l, T + 9 * HOUR))
+  end)
+
+  it("hands back to back nights over at the second start", function()
+    local l = lists({ "A", T }, { "B", T + 4 * HOUR })
+    assert.equals("A", F.SelectDefaultCode(l, T + 3 * HOUR)) -- B is only in its lead time
+    assert.equals("B", F.SelectDefaultCode(l, T + 4 * HOUR + 60))
+  end)
+
+  it("follows a fresh pick or broadcast over the default, even before the list arrives", function()
+    local l = lists({ "A", T })
+    assert.equals("SHARED", F.ResolveActiveCode({ code = "SHARED", at = T, by = "Rowzy Forsen" }, l, T + HOUR))
+    assert.equals("A", F.ResolveActiveCode({ code = "SHARED", at = T - 13 * HOUR, by = "Rowzy Forsen" }, l, T + HOUR))
+    assert.equals("A", F.ResolveActiveCode(nil, l, T + HOUR))
+  end)
+end)
+
+describe("!sr reply", function()
+  local ns, list
+  before_each(function()
+    ns = newAddon()
+    list = fixtureList(ns)
+  end)
+
+  it("lists the raider's reserves with their bonus, whatever form the whisper name takes", function()
+    assert.same({ "Your reserves on K7Q2MX: [Sapphiron Drape] +20" }, ns.reservesFormat.BuildSrReply(list, "Tamsin-Vale", itemText))
+    assert.same({ "Your reserves on K7Q2MX: [Sapphiron Drape] +20" }, ns.reservesFormat.BuildSrReply(list, "Tamsin Vale", itemText))
+  end)
+
+  it("names a hard reserve held for the raider", function()
+    assert.same({ "Your reserves on K7Q2MX: [item 18423] (hard reserve)" }, ns.reservesFormat.BuildSrReply(list, "Rowzy Forsen", itemText))
+  end)
+
+  it("says so when there is nothing to report", function()
+    assert.same({ "You have no reserves on K7Q2MX." }, ns.reservesFormat.BuildSrReply(list, "Nobody Here", itemText))
+    assert.same({ "No reserve list is active right now." }, ns.reservesFormat.BuildSrReply(nil, "Tamsin Vale", itemText))
+  end)
+
+  it("splits a long answer into lines the server accepts", function()
+    local items = {}
+    for i = 1, 12 do
+      items[i] = { itemId = 20000 + i, bonus = 10 }
+    end
+    list.entries[1].items = items
+    local longText = function(itemId) return "|cffa335ee|Hitem:" .. itemId .. "::::::::60:::::|h[A Rather Long Epic Item Name]|h|r" end
+    local lines = ns.reservesFormat.BuildSrReply(list, "Tamsin Vale", longText)
+    assert.is_true(#lines > 1)
+    local count = 0
+    for _, line in ipairs(lines) do
+      assert.is_true(#line <= 255)
+      for _ in line:gmatch("|Hitem:") do count = count + 1 end
+    end
+    assert.equals(12, count)
+  end)
+end)
+
+describe("drop announce", function()
+  it("names reservers once per item and shows a hard reserve's note", function()
+    local ns = newAddon()
+    local list = fixtureList(ns)
+    local lines = ns.reservesFormat.BuildAnnounceLines(list, {
+      { itemId = 17078, itemLink = "[Sapphiron Drape]" },
+      { itemId = 17078, itemLink = "[Sapphiron Drape]" },
+      { itemId = 18423, itemLink = "[Head of Onyxia]" },
+      { itemId = 1, itemLink = "[Nobody wants this]" },
+    })
+    assert.same({
+      "[Sapphiron Drape] SR: Tamsin Vale +20",
+      "[Head of Onyxia] hard reserve for Rowzy Forsen: Raid leader for the buff",
+    }, lines)
+  end)
+end)
+
+describe("award store prune (F4)", function()
+  it("drops awards past 30 days and keeps the rest", function()
+    local ns = newAddon()
+    local now = 1765313000
+    local awards = {
+      old = { id = "old", at = now - 31 * DAY, itemId = 1 },
+      recent = { id = "recent", at = now - 29 * DAY, itemId = 2 },
+      today = { id = "today", at = now, itemId = 3 },
+      broken = { id = "broken", itemId = 4 },
+    }
+    assert.equals(2, ns.reservesFormat.PruneAwards(awards, now))
+    assert.is_nil(awards.old)
+    assert.is_nil(awards.broken)
+    assert.is_table(awards.recent)
+    assert.is_table(awards.today)
+  end)
+end)

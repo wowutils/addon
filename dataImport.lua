@@ -16,6 +16,7 @@ local addon_name, ns = ...
 ---@field characters wowutilsData_import_character[]
 ---@field syncList wowutilsData_import_syncList?
 ---@field wishlistMapping table<string, string>?
+---@field reserves {lists: table[]}? added in schema 5, forever only. shape in reservesFormat.lua (formats.md F3)
 
 ---@class wowutilsData_import_syncList
 ---@field listId string
@@ -295,9 +296,19 @@ function ns.dataImport.ImportDroptimizers()
   ---@diagnostic disable-next-line: undefined-global
   local t = WowUtilsPublicDataAPI.GetFullData()
   ---@cast t wowutilsData_import
+  -- reserves are read on every load, ahead of the skip below: an install that already imported this
+  -- file before it read reserves would otherwise wait for the next file change to see any lists.
+  -- the reserves reader checks schemaVersion itself, a newer envelope only skips the reserves block
+  if ns.reserves then
+    ns.reserves.ImportFromData(t)
+  end
   local force = ns.forceDroptimizerReimport
   if not force and WowUtilsDB.lastDataImport and WowUtilsDB.lastDataImport >= t.writtenAt then return end
-  --if t.schemaVersion == 2 then end
+  -- the rest only reads fields every version so far carries (4 added optional ones, 5 added reserves),
+  -- so a newer envelope is read the same way instead of being refused whole
+  if (tonumber(t.schemaVersion) or 0) > ns.reservesFormat.dataSchemaVersion then
+    ns.Debug.print("data file schema %s is newer than this addon knows (%s)", tostring(t.schemaVersion), ns.reservesFormat.dataSchemaVersion)
+  end
 
   -- collect what the file actually contains before deleting anything. this has to be unioned
   -- over every group first: a character can appear in more than one of them, and pruning

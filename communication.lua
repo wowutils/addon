@@ -34,8 +34,22 @@ ns.communication = {
 }
 local charDB = ns.database.GetCurrentCharDB()
 local allCharsDB = ns.database.GetAllCharsDB()
+-- soft reserve traffic is about the group we're in, not the guild, so it is the only thing sent and
+-- accepted on group channels. 1.0.11 and older return on anything but GUILD at the top of this handler,
+-- so they drop these silently. same header as every other message, the payload carries its own format
+local groupMessageTypes = {
+  [ns.enums.addonMessagesTypes.reservesActive] = true,
+  [ns.enums.addonMessagesTypes.reservesListShare] = true,
+  [ns.enums.addonMessagesTypes.reservesListRequest] = true,
+  [ns.enums.addonMessagesTypes.versionPing] = true,
+  [ns.enums.addonMessagesTypes.versionPong] = true,
+}
+local groupDistributions = { RAID = true, PARTY = true, INSTANCE_CHAT = true }
 ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, sender)
-  if channel ~= "GUILD" then return end -- only accept messages from guild chat for now
+  if channel ~= "GUILD" then
+    -- group channels carry the soft reserve types only, everything else stays guild only
+    if not (groupDistributions[channel] and groupMessageTypes[msg:sub(1, 1)]) then return end
+  end
   if UnitIsUnit("player", sender) then return end
   local uncompressedData, compressedData = strsplit("@", msg, 2)
   local msgType, dbVersion, configVersion, isCbor, idType, id = uncompressedData:match("^(.)(...)(...)(.)(.)(.-)$")
@@ -45,6 +59,14 @@ ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, s
   if not (dbVersion and configVersion and idType and id) then
     -- debug only, otherwise anyone in the guild could pop errors for everyone with a broken message
     ns.Debug.print("Invalid message format from '%s': %s", sender, msg)
+    return
+  end
+  if groupMessageTypes[msgType] then
+    if channel == "GUILD" then return end -- never sent there, don't let it reach the guild data handlers
+    local dataString = private.prepString(compressedData, false)
+    if dataString and ns.reserves then
+      ns.reserves.OnGroupMessage(msgType, dataString, channel, sender)
+    end
     return
   end
   if msgType == ns.enums.addonMessagesTypes.fullCharacterSyncRequest then
@@ -197,6 +219,7 @@ private.groupChannels = {
   --[ns.enums.chatChannels.instance] = true,
   --[ns.enums.chatChannels.party] = true,
   --[ns.enums.chatChannels.raid] = true,
+  [ns.enums.chatChannels.group] = true, -- soft reserve types only, see groupMessageTypes
 }
 function private.confimChannel(prefChannel)
   prefChannel = prefChannel:lower()
@@ -382,6 +405,13 @@ local typePrio = { -- lower goes first
   [msgTypes.fullSynclistInformation] = 4,
   [msgTypes.itemCache] = 5,
   [msgTypes.craftingOrders] = 5,
+  -- the raid is waiting on these, they go ahead of guild syncs. the list share is the one big one,
+  -- it still outranks item and crafting caches (R51)
+  [msgTypes.reservesActive] = 1,
+  [msgTypes.reservesListRequest] = 1,
+  [msgTypes.versionPing] = 1,
+  [msgTypes.versionPong] = 1,
+  [msgTypes.reservesListShare] = 2,
 }
 local defaultPrio = 3
 local agingStep = 30 -- seconds waited per prio level gained, keeps low prio from starving
@@ -887,6 +917,18 @@ do
     end, ns.enums.chatChannels.guild, nil, true)
     lastSentTime = GetTime()
   end
+end
+
+---Soft reserve messages to whichever group we're in. Same queue and prefix as everything else: the
+---TEMP note in getCorrectPrefixForType still holds, a second prefix would be a second lane racing the
+---first through ChatThrottleLib. typePrio puts these ahead of the guild syncs instead.
+---@param addonMessagesType wowutils_enums_addonMessageTypes one of groupMessageTypes
+---@param msgOrBuilder string|fun():string?
+---@param opts wowutils_queueOpts?
+function ns.communication.SendGroupMessage(addonMessagesType, msgOrBuilder, opts)
+  assert(groupMessageTypes[addonMessagesType], "not a group message type")
+  if not IsInGroup() then return end
+  private.sendAddonMessage(addonMessagesType, msgOrBuilder, ns.enums.chatChannels.group, nil, false, opts)
 end
 
 function ns.communication.guildStatusUpdate()

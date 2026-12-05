@@ -15,6 +15,7 @@
 embeds.xml
 enums.lua
 helpers.lua
+reservesFormat.lua
 realms.lua [ExcludeLoadGameType camelot]
 config.lua
 database.lua
@@ -27,6 +28,7 @@ events.lua
 notifications.lua
 tooltip.lua
 rclc.lua
+reserves.lua
 dataImport.lua
 gui.lua
 randomThings.lua

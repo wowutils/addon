@@ -459,6 +459,37 @@ function ns.helpers.IsNewerAddonVersion(version1, version2)
   return _compare1.patch > _compare2.patch
 end
 
+---One spelling for a character name, whatever shape it came in. A Forever character has a first name
+---and a surname, and the client, chat, the site and typed reserves write that as "Name", "Name Surname"
+---or "Name-Surname". The result is the same lowercase, "-" joined slug Forever_GetSlug builds, so it
+---compares against droptimizerKeys and synclist slugs as is.
+---note: lower() only folds ascii, a name starting with an accented capital keeps that letter as typed
+---@param name string?
+---@return string? slug nil for anything that isn't a non empty string
+function ns.helpers.NormalizeCharacterName(name)
+  if type(name) ~= "string" then return nil end
+  local slug = name:gsub("^[%s%-]+", ""):gsub("[%s%-]+$", ""):gsub("[%s%-]+", "-"):lower()
+  if slug == "" then return nil end
+  return slug
+end
+
+---Same character, compared on slugs. A name with only a first name (typed by hand, or from an older
+---source) matches any character with that first name, there is nothing else to tell them apart with.
+---@param a string?
+---@param b string?
+---@return boolean
+function ns.helpers.IsSameCharacterName(a, b)
+  local slugA, slugB = ns.helpers.NormalizeCharacterName(a), ns.helpers.NormalizeCharacterName(b)
+  if not (slugA and slugB) then return false end
+  if slugA == slugB then return true end
+  local firstA, restA = slugA:match("^([^%-]+)%-?(.*)$")
+  local firstB, restB = slugB:match("^([^%-]+)%-?(.*)$")
+  if restA == "" or restB == "" then
+    return firstA == firstB
+  end
+  return false
+end
+
 if ns.IsRetail then return end
 -- forever helpers
 

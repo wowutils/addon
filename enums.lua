@@ -60,10 +60,17 @@ ns.enums = {
     syncListRequest = "P",
     itemCache = "Q",
     craftingOrders = "R",
+    -- soft reserves, the only types sent and accepted on group channels (raid/party)
+    reservesActive = "S", -- host -> raid, the active list's code and fingerprint
+    reservesListShare = "T", -- host -> raid, one whole list
+    reservesListRequest = "U", -- raider -> host, a list the raid follows that we don't hold
+    versionPing = "V", -- who runs an addon with soft reserves
+    versionPong = "W", -- answer to versionPing: version, protocol, name
   },
   ---@class wowutils_enums_chatChannels
   chatChannels = {
     guild = "guild",
+    group = "group", -- raid, party or instance, whichever we are in
     --instance = "instance_chat",
     --party = "party",
     --raid = "raid",

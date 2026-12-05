@@ -1404,6 +1404,202 @@ function GUI:CreateSyncListsOptions(parent)
   return Refresh
 end
 
+---@param itemId number
+---@return string
+local function GetItemLinkOrId(itemId)
+  return (select(2, C_Item.GetItemInfo(itemId))) or sformat("item %d", itemId)
+end
+
+---@param name string
+---@param class string?
+---@return string
+local function ColorByClass(name, class)
+  local color = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+  if color and color.colorStr then
+    return sformat("|c%s%s|r", color.colorStr, name)
+  end
+  return name
+end
+
+local VERSION_STATUS_TEXT = {
+  none = "|cffff6060no addon, or 1.0.11 and older|r",
+  old = "|cffffb030update needed|r",
+  ok = "|cff60d080ok|r",
+}
+
+---@return string
+local function BuildReservesText()
+  local lines = {}
+  local list = ns.reserves.GetActiveList()
+  local code = ns.reserves.GetActiveCode()
+  if not list then
+    if code then
+      tinsert(lines, sformat("Waiting for list %s from the raid leader.", code))
+    else
+      tinsert(lines, "No active reserve list. Pick one above or paste a WUL1: string from the site.")
+    end
+  else
+    tinsert(lines, sformat("%s  %s", list.code, list.raidSlug or ""))
+    local details = {}
+    if list.startsAt then tinsert(details, date("Starts %a %d %b %H:%M", list.startsAt)) end
+    if list.perCharacter then tinsert(details, sformat("%d per character", list.perCharacter)) end
+    if list.source == "share" then tinsert(details, "shared by the raid leader") end
+    if list.source == "paste" then tinsert(details, "pasted") end
+    if #details > 0 then tinsert(lines, table.concat(details, ", ")) end
+    tinsert(lines, "")
+    tinsert(lines, sformat("Reserves (%d)", #list.entries))
+    for _, entry in ipairs(list.entries) do
+      local items = {}
+      for _, item in ipairs(entry.items) do
+        tinsert(items, GetItemLinkOrId(item.itemId) .. (item.bonus > 0 and sformat(" +%d", item.bonus) or ""))
+      end
+      tinsert(lines, pad(sformat("%s  %s", ColorByClass(entry.name, entry.class), #items > 0 and table.concat(items, ", ") or "nothing yet")))
+    end
+    if #list.hard > 0 then
+      tinsert(lines, "")
+      tinsert(lines, sformat("Hard reserves (%d)", #list.hard))
+      for _, h in ipairs(list.hard) do
+        local text = GetItemLinkOrId(h.itemId)
+        if h["for"] then text = sformat("%s for %s", text, h["for"]) end
+        if h.note then text = sformat("%s: %s", text, h.note) end
+        tinsert(lines, pad(text))
+      end
+    end
+  end
+  local check = ns.reserves.lastVersionCheck
+  if check then
+    tinsert(lines, "")
+    tinsert(lines, sformat("Addon check %s", ns.helpers.GetFormatedLastUpdateTime(check.at)))
+    for _, row in ipairs(check.rows) do
+      tinsert(lines, pad(sformat("%s  %s%s", row.name, VERSION_STATUS_TEXT[row.status] or row.status, row.version and sformat(" (%s)", row.version) or "")))
+    end
+  end
+  return table.concat(lines, "\n")
+end
+
+---Soft reserves: the active list with its reservers, a picker, the WUL1: paste box and the addon check.
+---@param parent Frame
+---@return fun() refresh
+function GUI:CreateReservesPanel(parent)
+  local activeLabel = CreateOptionLabel(parent, "Active list")
+  activeLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 12, -14)
+
+  local function GetListOptions()
+    local options = {}
+    for code, list in pairs(ns.reserves.GetLists()) do
+      tinsert(options, {
+        text = sformat("%s  %s%s", code, list.raidSlug or "", list.startsAt and date("  %a %d %b %H:%M", list.startsAt) or ""),
+        value = code,
+        startsAt = list.startsAt or 0,
+      })
+    end
+    table.sort(options, function(a, b)
+      if a.startsAt ~= b.startsAt then return a.startsAt > b.startsAt end
+      return a.value < b.value
+    end)
+    return options
+  end
+
+  local picker = CreateDropdown(parent, 280, GetListOptions, ns.reserves.GetActiveCode, function(code)
+    ns.reserves.SetActive(code)
+  end, 300)
+  picker:SetPoint("LEFT", activeLabel, "RIGHT", 10, 0)
+
+  local checkButton = CreateButton(parent, "Check addons", 100, 22)
+  checkButton:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -12, -9)
+  checkButton:SetScript("OnClick", function()
+    ns.reserves.StartVersionCheck()
+  end)
+
+  local shareButton = CreateButton(parent, "Share with raid", 110, 22)
+  shareButton:SetPoint("RIGHT", checkButton, "LEFT", -6, 0)
+  shareButton:SetScript("OnClick", function()
+    ns.reserves.SlashCommand("share")
+  end)
+
+  local pasteLabel = CreateOptionLabel(parent, "Paste list")
+  pasteLabel:SetPoint("TOPLEFT", activeLabel, "BOTTOMLEFT", 0, -22)
+
+  local paste = CreateFrame("EditBox", nil, parent, "BackdropTemplate")
+  paste:SetSize(360, 22)
+  paste:SetPoint("LEFT", pasteLabel, "RIGHT", 10, 0)
+  paste:SetAutoFocus(false)
+  paste:SetFontObject(GameFontHighlightSmall)
+  paste:SetTextInsets(6, 6, 0, 0)
+  paste:SetMaxLetters(0)
+  ApplyFlatTheme(paste, COLORS.button)
+
+  local importButton = CreateButton(parent, "Import", 70, 22)
+  importButton:SetPoint("LEFT", paste, "RIGHT", 6, 0)
+
+  local status = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  status:SetPoint("LEFT", importButton, "RIGHT", 10, 0)
+  status:SetPoint("RIGHT", parent, "RIGHT", -12, 0)
+  status:SetJustifyH("LEFT")
+  status:SetTextColor(unpack(COLORS.muted))
+
+  local function Import()
+    local ok, message = ns.reserves.ImportString(paste:GetText())
+    status:SetText(message)
+    status:SetTextColor(unpack(ok and COLORS.accent or COLORS.text))
+    if ok then
+      paste:SetText("")
+      paste:ClearFocus()
+    end
+  end
+  importButton:SetScript("OnClick", Import)
+  paste:SetScript("OnEnterPressed", Import)
+  paste:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+
+  local body = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+  body:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -76)
+  body:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -8, 8)
+  ApplyPanelTheme(body)
+
+  local scroll, content = CreateListPanel(body, 10, 8)
+  local text = CreateLinkText(content, true, GameFontHighlightSmall)
+  text:SetPoint("TOPLEFT", content, "TOPLEFT", 0, 0)
+  text:SetPoint("TOPRIGHT", content, "TOPRIGHT", 0, 0)
+
+  local function Refresh()
+    local isHost = ns.reserves.IsHost()
+    shareButton:SetShown(isHost and IsInGroup())
+    if picker.GenerateMenu then
+      picker:GenerateMenu() -- picks up lists added since the menu was built
+    end
+    local bodyText = BuildReservesText()
+    text:SetLockedText(bodyText)
+    local lineCount = 1 + select(2, bodyText:gsub("\n", "\n"))
+    local height = math.max(200, lineCount * 14 + 20)
+    content:SetHeight(height)
+    text:SetHeight(height)
+    scroll:UpdateScrollChildRect()
+  end
+
+  return Refresh
+end
+
+---lists and version results change from events and raid messages, refresh while the tab is open
+function GUI:OnReservesChanged()
+  if not (self.frame and self.frame:IsShown() and self.reservesRefresh) then return end
+  local tab = self.tabs and self.tabs[self.activeTab]
+  if tab and tab.panel == self.reservesPanel then
+    self.reservesRefresh()
+  end
+end
+
+function GUI:ShowReserves()
+  self:Create()
+  if not self.reservesPanel then return end
+  self.frame:Show()
+  for index, tab in ipairs(self.tabs) do
+    if tab.panel == self.reservesPanel then
+      self:SetTab(index)
+      return
+    end
+  end
+end
+
 function GUI:Create()
   if self.frame then
     return
@@ -1519,6 +1715,13 @@ function GUI:Create()
   local syncListsPanel = CreatePanel()
   self.syncListsRefresh = self:CreateSyncListsOptions(syncListsPanel)
 
+  local reservesPanel
+  if ns.reserves then -- soft reserves are forever only
+    reservesPanel = CreatePanel()
+    self.reservesPanel = reservesPanel
+    self.reservesRefresh = self:CreateReservesPanel(reservesPanel)
+  end
+
   self.generalPanel = generalPanel
   self.rosterPanel = rosterPanel
   self.droptimizerPanel = droptimizerPanel
@@ -1614,6 +1817,7 @@ function GUI:Create()
     { name = "General", panel = generalPanel },
     { name = "Roster", panel = rosterPanel, refresh = rosterRefresh },
     { name = "Droptimizer", panel = droptimizerPanel, refresh = droptimizerRefresh },
+    { name = "Reserves", panel = reservesPanel, refresh = self.reservesRefresh },
     { name = "Notifications", panel = notificationsPanel },
     { name = "Crafting Orders", panel = craftingOrdersPanel },
     { name = "Work Orders", panel = workOrdersPanel, refresh = self.workOrdersRefresh },
@@ -1710,6 +1914,12 @@ end
 
 SLASH_WOWUTILS1 = "/wowutils"
 SLASH_WOWUTILS2 = "/wu"
-SlashCmdList.WOWUTILS = function()
+SlashCmdList.WOWUTILS = function(msg)
+  -- "/wu sr ..." is soft reserves (missing, versions, share), anything else toggles the window
+  local command, rest = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
+  if command and command:lower() == "sr" and ns.reserves then
+    ns.reserves.SlashCommand(rest)
+    return
+  end
   GUI:Toggle()
 end

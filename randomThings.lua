@@ -666,6 +666,7 @@ if ns.IsForever then -- loot tracking
   ns.randomThings.lootWindows = {}
   function ns.randomThings.lootWindows.LOOT_READY(autoLoot)
     local newGuids = {}
+    local windowItems = {} -- every item in the window, in order, for the reserve announce
     for slot = 1, GetNumLootItems() do
       local sourceData = { GetLootSourceInfo(slot) }
       local lootIcon, lootName, lootQuantity, currencyID, lootQuality, locked, isQuestItem, questID, isActive, isCoin = GetLootSlotInfo(slot)
@@ -675,6 +676,13 @@ if ns.IsForever then -- loot tracking
           questId = questID,
           itemLink = GetLootSlotLink(slot)
         }
+        if lootData.itemLink then
+          local firstSource = sourceData[1]
+          tinsert(windowItems, {
+            itemLink = lootData.itemLink,
+            sourceGuid = (firstSource and not issecretvalue(firstSource)) and firstSource or nil,
+          })
+        end
         for j = 1, #sourceData, 2 do
           local _t = CopyTable(lootData)
           _t.count = sourceData[j + 1] or 1
@@ -696,6 +704,10 @@ if ns.IsForever then -- loot tracking
           end
         end
       end
+    end
+    -- after the capture above, so nothing in the announce can cost us the window
+    if ns.reserves and #windowItems > 0 then
+      ns.reserves.OnLootWindow(windowItems)
     end
   end
 end

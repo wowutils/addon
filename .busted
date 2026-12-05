@@ -1,0 +1,8 @@
+-- busted config, run through tools/test/run.sh (Docker, Lua 5.1)
+return {
+  default = {
+    ROOT = { "spec" },
+    pattern = "_spec",
+    helper = "spec/support/helper.lua",
+  },
+}
