@@ -293,6 +293,17 @@ describe("drop announce", function()
     assert.same({}, ns.chat)
   end)
 
+  it("logs a dropped whisper reply once per raider, naming them", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
+    useFixture(ns)
+    ns.restrictedAddonMessages = true
+    ns.events.CHAT_MSG_WHISPER("!sr", "Tamsin Vale")
+    ns.events.CHAT_MSG_WHISPER("!sr", "Rowzy Forsen")
+    local log = table.concat(WowUtilsDB.localData.softresLog, "\n")
+    assert.matches("whisper reply to 'Tamsin Vale' was dropped", log, 1, true)
+    assert.matches("whisper reply to 'Rowzy Forsen' was dropped", log, 1, true)
+  end)
+
   it("doesn't hold whisper replies, the raider asks again", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
     useFixture(ns)

@@ -681,6 +681,8 @@ if ns.IsForever then -- loot tracking
           tinsert(windowItems, {
             itemLink = lootData.itemLink,
             sourceGuid = (firstSource and not issecretvalue(firstSource)) and firstSource or nil,
+            slot = slot, -- for the master loot give
+            quality = lootQuality,
           })
         end
         for j = 1, #sourceData, 2 do

@@ -5,9 +5,10 @@
 local addon_name, ns = ...
 
 -- Soft reserve formats and the rules that only read them: the data.lua reserves block (F3), the award
--- log (F4) and the WUL paste string (F5), all defined in the site repo's softres formats.md and pinned by
--- the specs in spec/. Nothing here calls the client while loading, so the specs run this file as is.
--- reserves.lua is the part that talks to the game.
+-- log (F4), presence (F4b) and the WUL and WUR paste strings (F5), all defined in the site repo's softres
+-- formats.md and pinned by the specs in spec/, plus the roll rules the host applies. Nothing here calls
+-- the client while loading, so the specs run this file as is. reserves.lua and reservesRolls.lua are
+-- the parts that talk to the game.
 
 local sformat, tinsert, tconcat, floor = string.format, table.insert, table.concat, math.floor
 local strsub, strfind, strchar, strbyte = string.sub, string.find, string.char, string.byte
@@ -34,7 +35,7 @@ local strsub, strfind, strchar, strbyte = string.sub, string.find, string.char, 
 ---@field for string? who the item is held for
 ---@field note string?
 
----@class wowutils_award F4, written from package A2 on
+---@class wowutils_award F4, written by the host's addon and stored from guild broadcasts
 ---@field id string lootMasterGuid:serverTime:itemId:counter
 ---@field listCode string?
 ---@field itemId number
@@ -60,6 +61,11 @@ ns.reservesFormat = {
   maxEntries = 80,
   maxItemsPerEntry = 10,
   maxHard = 100,
+  resultsStringVersion = 1, -- newest WUR<n>: results string we write and read
+  maxResultsBytes = 256*1024,
+  maxAwards = 2000, -- awards held at once, guildmates' broadcasts stop being stored past it
+  maxPresenceMembers = 120, -- a 40 player raid swapping people over a night stays well below it
+  rollChoiceGrace = 5, -- seconds a choice may arrive after the roll window closed, addon messages queue
 }
 local F = ns.reservesFormat
 local private = {}
@@ -764,6 +770,491 @@ function F.ReadDataReserves(data)
     end
   end
   return lists, problems
+end
+--#endregion
+
+--#region rolls (R49)
+-- the host's roll window. Only the host computes types, bonuses and order, from its own list and the
+-- server's roll line. A raider's addon message can only pick a type, and every pick is at most what a
+-- plain /roll would have counted as, so a forged message can't raise anyone.
+
+---lower goes first: soft reserves, then main spec, then off spec
+F.rollTypeRank = { SR = 1, MS = 2, OS = 3 }
+---what the host's flip turns a roll into, round the three types
+F.rollTypeFlip = { SR = "MS", MS = "OS", OS = "SR" }
+
+---Reads the client's roll line format (RANDOM_ROLL_RESULT, "%s rolls %d (%d-%d)" on English clients)
+---into a matcher. A two part Forever name has a space in it, so the name is whatever stands before the
+---format's own text, never a single word. Translations may reorder the arguments with "%1$s" tokens.
+---@param template any the client's global string
+---@return (fun(text:string):string?, number?, number?, number?)? matcher name, roll, low, high
+function F.BuildRollMatcher(template)
+  if type(template) ~= "string" or template == "" then return nil end
+  local parts, order = { "^" }, {}
+  local pos, nextArg = 1, 1
+  while pos <= #template do
+    local s, e, index, kind = strfind(template, "%%(%d*)%$?([sd])", pos)
+    local literal = strsub(template, pos, (s or #template + 1) - 1)
+    tinsert(parts, (literal:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")))
+    if not s then break end
+    local arg = tonumber(index)
+    if not arg then
+      arg = nextArg
+      nextArg = nextArg + 1
+    end
+    tinsert(order, arg)
+    tinsert(parts, kind == "s" and "(.+)" or "(%d+)")
+    pos = e + 1
+  end
+  tinsert(parts, "$")
+  local seen = {}
+  for _, arg in ipairs(order) do seen[arg] = true end
+  if not (#order == 4 and seen[1] and seen[2] and seen[3] and seen[4]) then return nil end
+  local pattern = tconcat(parts)
+  return function(text)
+    if type(text) ~= "string" then return nil end
+    local captures = { text:match(pattern) }
+    if #captures ~= 4 then return nil end
+    local args = {}
+    for i, arg in ipairs(order) do
+      args[arg] = captures[i]
+    end
+    local roll, low, high = tonumber(args[2]), tonumber(args[3]), tonumber(args[4])
+    if not (roll and low and high) then return nil end
+    return args[1], roll, low, high
+  end
+end
+
+---@class wowutils_rollSession
+---@field id string
+---@field itemId number
+---@field itemLink string
+---@field endsAt number GetTime() the window closes at
+---@field rolls table<string, wowutils_roll> slug -> roll
+---@field choices table<string, "SR"|"MS"|"OS"> slug -> what the raider picked with the addon's buttons
+---@field awarded table<string, boolean> slug -> the host gave them a copy
+
+---@class wowutils_roll
+---@field name string
+---@field roll number 1-100, as the server rolled it
+---@field rollType "SR"|"MS"|"OS"
+---@field bonus number SR+ from the list, only on an SR roll
+---@field reserved boolean the roller reserved this item on the list
+---@field flipped boolean? the host set the type by hand, nothing changes it after that
+---@field at number GetTime()
+
+---@param id string
+---@param itemId number
+---@param itemLink string
+---@param now number GetTime()
+---@param seconds number
+---@return wowutils_rollSession
+function F.NewRollSession(id, itemId, itemLink, now, seconds)
+  return { id = id, itemId = itemId, itemLink = itemLink, endsAt = now + seconds, rolls = {}, choices = {}, awarded = {} }
+end
+
+---Whether a character reserved an item on the list, and their SR+ for it (F3 bonus). Two entries for
+---one character count their best bonus.
+---@param list wowutils_reserveList?
+---@param itemId number
+---@param name string
+---@return boolean reserved
+---@return number bonus
+function F.ReserveBonus(list, itemId, name)
+  if not list then return false, 0 end
+  local reserved, bonus = false, 0
+  for _, reserver in ipairs((F.GetItemReserves(list, itemId))) do
+    if ns.helpers.IsSameCharacterName(reserver.name, name) then
+      reserved = true
+      bonus = math.max(bonus, reserver.bonus or 0)
+    end
+  end
+  return reserved, bonus
+end
+
+---A plain /roll counts as SR for a reserver, else MS. A pick can only lower that: SR without a reserve
+---is MS.
+---@param reserved boolean
+---@param choice "SR"|"MS"|"OS"|nil
+---@return "SR"|"MS"|"OS"
+function F.ClassifyRoll(reserved, choice)
+  if choice == "OS" or choice == "MS" then return choice end
+  return reserved and "SR" or "MS"
+end
+
+---@param roll wowutils_roll
+---@param rollType "SR"|"MS"|"OS"
+---@param bonus number
+function private.setRollType(roll, rollType, bonus)
+  roll.rollType = rollType
+  roll.bonus = rollType == "SR" and bonus or 0
+end
+
+---Counts one roll line. The reason comes back for the log when it doesn't count.
+---@param session wowutils_rollSession
+---@param list wowutils_reserveList?
+---@param name string as the group knows the roller
+---@param roll number
+---@param low number
+---@param high number
+---@param now number GetTime()
+---@return wowutils_roll? roll
+---@return string? reason
+function F.AddRoll(session, list, name, roll, low, high, now)
+  if now > session.endsAt then return nil, "outside the roll window" end
+  if low ~= 1 or high ~= 100 or roll < 1 or roll > 100 then
+    return nil, sformat("out of range (%d, %d-%d)", roll, low, high)
+  end
+  local slug = ns.helpers.NormalizeCharacterName(name)
+  if not slug then return nil, "no name" end
+  if session.rolls[slug] then return nil, "a second roll" end
+  local reserved, bonus = F.ReserveBonus(list, session.itemId, name)
+  ---@type wowutils_roll
+  local entry = { name = name, roll = roll, reserved = reserved, at = now, rollType = "MS", bonus = 0 }
+  private.setRollType(entry, F.ClassifyRoll(reserved, session.choices[slug]), bonus)
+  session.rolls[slug] = entry
+  return entry
+end
+
+---A raider's button pick. The first pick counts, and it reclassifies a roll that already arrived (the
+---roll line often beats the addon message to the host) unless the host already flipped it.
+---@param session wowutils_rollSession
+---@param list wowutils_reserveList?
+---@param name string
+---@param choice any
+---@param now number GetTime()
+---@return boolean ok
+---@return string? reason
+function F.SetChoice(session, list, name, choice, now)
+  if not F.rollTypeRank[choice] then return false, "not a roll type" end
+  if now > session.endsAt + F.rollChoiceGrace then return false, "outside the roll window" end
+  local slug = ns.helpers.NormalizeCharacterName(name)
+  if not slug then return false, "no name" end
+  if session.choices[slug] then return false, "already picked" end
+  session.choices[slug] = choice
+  local roll = session.rolls[slug]
+  if roll and not roll.flipped then
+    local _, bonus = F.ReserveBonus(list, session.itemId, roll.name)
+    private.setRollType(roll, F.ClassifyRoll(roll.reserved, choice), bonus)
+  end
+  return true
+end
+
+---The host's flip (R49): SR to MS to OS and round. SR takes the roller's bonus when they reserved the
+---item, none otherwise.
+---@param session wowutils_rollSession
+---@param list wowutils_reserveList?
+---@param slug string
+---@return wowutils_roll? roll
+function F.FlipRoll(session, list, slug)
+  local roll = session.rolls[slug]
+  if not roll then return nil end
+  local _, bonus = F.ReserveBonus(list, session.itemId, roll.name)
+  private.setRollType(roll, F.rollTypeFlip[roll.rollType] or "MS", bonus)
+  roll.flipped = true
+  return roll
+end
+
+---@param roll wowutils_roll
+---@return number
+function F.RollTotal(roll)
+  return roll.roll + (roll.bonus or 0)
+end
+
+---Every roll, best first: SR before MS before OS, then the total with SR+, then the name.
+---@param session wowutils_rollSession
+---@return (wowutils_roll|{slug:string})[]
+function F.SortedRolls(session)
+  local rolls = {}
+  for slug, roll in pairs(session.rolls) do
+    roll.slug = slug
+    tinsert(rolls, roll)
+  end
+  table.sort(rolls, function(a, b)
+    local rankA, rankB = F.rollTypeRank[a.rollType], F.rollTypeRank[b.rollType]
+    if rankA ~= rankB then return rankA < rankB end
+    local totalA, totalB = F.RollTotal(a), F.RollTotal(b)
+    if totalA ~= totalB then return totalA > totalB end
+    return a.slug < b.slug
+  end)
+  return rolls
+end
+
+---"SR 87 +20" for chat and the roll window
+---@param roll wowutils_roll
+---@return string
+function F.RollText(roll)
+  return sformat("%s %d%s", roll.rollType, roll.roll, bonusText(roll.bonus))
+end
+
+---Which master loot candidate a winner is: an exact name first, else a first name only one candidate has.
+---@param candidates table<number, string> candidate index -> name as the client gives it
+---@param winner string
+---@return number? index
+function F.FindCandidateIndex(candidates, winner)
+  local slug = ns.helpers.NormalizeCharacterName(winner)
+  if not slug then return nil end
+  local loose
+  for index, name in pairs(candidates) do
+    if ns.helpers.NormalizeCharacterName(name) == slug then return index end
+    if ns.helpers.IsSameCharacterName(name, winner) then
+      if loose then return nil end -- two candidates fit, giving to either could be wrong
+      loose = index
+    end
+  end
+  return loose
+end
+--#endregion
+
+--#region awards (F4)
+local awardIdPattern = "^(Player%-%w+%-%w+):(%d+):(%d+):(%d+)$"
+local itemLinkPattern = "^|c[^|]+|Hitem:(%d+)[^|]*|h%[[^|]*%]|h|r$"
+
+---An item link as the client builds one, for this item. Anything else (other escapes, another item)
+---is refused, award links are shown in our window and pasted on the site.
+---@param link any
+---@param itemId number
+---@return string?
+function F.CleanItemLink(link, itemId)
+  if type(link) ~= "string" or #link > 255 then return nil end
+  local linkItemId = tonumber(link:match(itemLinkPattern))
+  if linkItemId ~= itemId then return nil end
+  return link
+end
+
+---The next free id for an award (R34): the loot master's GUID, the server time, the item and a counter,
+---so two copies of one item handed out in the same second stay two awards.
+---@param awards table<string, wowutils_award>
+---@param lootMasterGuid string
+---@param at number server time
+---@param itemId number
+---@return string
+function F.NewAwardId(awards, lootMasterGuid, at, itemId)
+  local counter = 1
+  while awards[sformat("%s:%d:%d:%d", lootMasterGuid, at, itemId, counter)] do
+    counter = counter + 1
+  end
+  return sformat("%s:%d:%d:%d", lootMasterGuid, at, itemId, counter)
+end
+
+---Checks an award from a guild broadcast or a results string and keeps only what F4 defines.
+---@param raw any
+---@return wowutils_award? award
+---@return string? err
+function F.ParseAward(raw)
+  if type(raw) ~= "table" then return nil, "not an award" end
+  local id = type(raw.id) == "string" and #raw.id <= 80 and raw.id or ""
+  local guid, at, itemId = id:match(awardIdPattern)
+  at, itemId = tonumber(at), tonumber(itemId)
+  if not (guid and at and itemId) then return nil, "bad id" end
+  if raw.at ~= at or raw.itemId ~= itemId then return nil, "the id doesn't match the award" end
+  local rollType, roll = raw.rollType, raw.roll
+  if rollType == "FREE" then
+    if roll ~= nil then return nil, "a free award with a roll" end
+  elseif F.rollTypeRank[rollType] then
+    roll = private.cleanInteger(roll)
+    if not roll or roll < 1 or roll > 100 then return nil, "bad roll" end
+  else
+    return nil, "bad roll type"
+  end
+  local winner = private.cleanText(raw.winner, 48)
+  if not (winner and ns.helpers.NormalizeCharacterName(winner)) then return nil, "no winner" end
+  local listCode
+  if raw.listCode ~= nil then
+    listCode = F.CleanCode(raw.listCode)
+    if not listCode then return nil, "bad list code" end
+  end
+  local itemLink = F.CleanItemLink(raw.itemLink, itemId)
+  if not itemLink then return nil, "bad item link" end
+  ---@type wowutils_award
+  return {
+    id = id,
+    listCode = listCode,
+    itemId = itemId,
+    itemLink = itemLink,
+    winner = winner,
+    rollType = rollType,
+    roll = roll,
+    at = at,
+    instanceId = raw.instanceId ~= nil and private.cleanInteger(raw.instanceId) or nil,
+  }
+end
+
+---The award as F4 writes it, without anything else a stored copy might carry.
+---@param award wowutils_award
+---@return table
+function F.AwardToWire(award)
+  return {
+    id = award.id,
+    listCode = award.listCode,
+    itemId = award.itemId,
+    itemLink = award.itemLink,
+    winner = award.winner,
+    rollType = award.rollType,
+    roll = award.roll,
+    at = award.at,
+    instanceId = award.instanceId,
+  }
+end
+
+---Stores an award by id, once (R34). Guildmates' copies stop at the size cap, our own always go in.
+---@param awards table<string, wowutils_award>
+---@param award wowutils_award
+---@param own boolean? written by us
+---@return boolean stored
+---@return string? reason
+function F.StoreAward(awards, award, own)
+  if awards[award.id] then return false, "already stored" end
+  if not own then
+    local count = 0
+    for _ in pairs(awards) do count = count + 1 end
+    if count >= F.maxAwards then return false, "the award log is full" end
+  end
+  awards[award.id] = award
+  return true
+end
+
+---Awards of one list, oldest first. Without a code: the awards made with no list active since a time.
+---@param awards table<string, wowutils_award>
+---@param listCode string?
+---@param since number? server time, only for listCode nil
+---@return wowutils_award[]
+function F.SelectAwards(awards, listCode, since)
+  local selected = {}
+  for _, award in pairs(awards) do
+    if type(award) == "table" and award.listCode == listCode and (listCode or (award.at or 0) >= (since or 0)) then
+      tinsert(selected, award)
+    end
+  end
+  table.sort(selected, function(a, b)
+    if a.at ~= b.at then return a.at < b.at end
+    return a.id < b.id
+  end)
+  return selected
+end
+--#endregion
+
+--#region presence (F4b)
+---@class wowutils_presence
+---@field members string[] "Name Surname"
+---@field first number server time
+---@field last number server time
+
+---Adds the raid members seen now to the list's presence record: a union, nobody is ever taken off.
+---@param presence table<string, wowutils_presence>
+---@param listCode string
+---@param names string[]
+---@param now number server time
+---@return wowutils_presence
+function F.AddPresence(presence, listCode, names, now)
+  local record = presence[listCode]
+  if type(record) ~= "table" or type(record.members) ~= "table" then
+    record = { members = {}, first = now, last = now }
+    presence[listCode] = record
+  end
+  local known = {}
+  for _, name in ipairs(record.members) do
+    known[ns.helpers.NormalizeCharacterName(name) or ""] = true
+  end
+  for _, name in ipairs(names) do
+    local slug = ns.helpers.NormalizeCharacterName(name)
+    if slug and not known[slug] and #record.members < F.maxPresenceMembers then
+      known[slug] = true
+      tinsert(record.members, name)
+    end
+  end
+  record.first = math.min(record.first or now, now)
+  record.last = math.max(record.last or now, now)
+  return record
+end
+
+---Presence goes with the awards it backs, after the same 30 days.
+---@param presence table<string, wowutils_presence>
+---@param now number server time
+---@return number removed
+function F.PrunePresence(presence, now)
+  local threshold = now - F.awardKeepTime
+  local toDelete = {}
+  for code, record in pairs(presence) do
+    if type(record) ~= "table" or type(record.last) ~= "number" or record.last < threshold then
+      toDelete[code] = true
+    end
+  end
+  local removed = 0
+  for code in pairs(toDelete) do
+    presence[code] = nil
+    removed = removed + 1
+  end
+  return removed
+end
+--#endregion
+
+--#region results string (F5)
+---The results of one list as F5 writes them.
+---@param awards wowutils_award[] already selected, see SelectAwards
+---@param listCode string?
+---@param presence wowutils_presence?
+---@return table
+function F.BuildResults(awards, listCode, presence)
+  local wire = {}
+  for _, award in ipairs(awards) do
+    tinsert(wire, F.AwardToWire(award))
+  end
+  local present
+  if presence and type(presence.members) == "table" then
+    present = {}
+    for _, name in ipairs(presence.members) do tinsert(present, name) end
+  end
+  return { v = F.resultsStringVersion, listCode = listCode, awards = wire, present = present }
+end
+
+---Needs C_EncodingUtil, only call it after load.
+---@param results table see BuildResults
+---@return string
+function F.EncodeResultsString(results)
+  local compressed = C_EncodingUtil.CompressString(F.EncodeJson(results), Enum.CompressionMethod.Zlib)
+  return sformat("WUR%d:%s", F.resultsStringVersion, C_EncodingUtil.EncodeBase64(compressed))
+end
+
+---Reads a WUR<n>: results string. A newer version is refused whole (R3).
+---@param str string?
+---@return {v:number, listCode:string?, awards:wowutils_award[], present:string[]?}? results
+---@return string? err
+function F.DecodeResultsString(str)
+  if type(str) ~= "string" then return nil, "Nothing to read." end
+  str = str:gsub("%s+", "")
+  local kind, version, body = str:match("^WU(%u)(%d+):(.*)$")
+  if kind ~= "R" then return nil, "That isn't a WowUtils results string." end
+  version = tonumber(version)
+  if version > F.resultsStringVersion then
+    return nil, "Update the WowUtils addon to read these results."
+  end
+  local damaged = "That results string is damaged."
+  if version < 1 or body == "" or #body > F.maxResultsBytes then return nil, damaged end
+  local ok, compressed = pcall(C_EncodingUtil.DecodeBase64, body)
+  if not ok or type(compressed) ~= "string" or compressed == "" then return nil, damaged end
+  local json
+  ok, json = pcall(C_EncodingUtil.DecompressString, compressed, Enum.CompressionMethod.Zlib)
+  if not ok or type(json) ~= "string" or #json > F.maxResultsBytes then return nil, damaged end
+  local raw = F.DecodeJson(json)
+  if type(raw) ~= "table" or type(raw.awards) ~= "table" then return nil, damaged end
+  if (tonumber(raw.v) or 0) > F.resultsStringVersion then
+    return nil, "Update the WowUtils addon to read these results."
+  end
+  local results = { v = raw.v, listCode = raw.listCode ~= nil and F.CleanCode(raw.listCode) or nil, awards = {} }
+  for _, rawAward in ipairs(raw.awards) do
+    local award, err = F.ParseAward(rawAward)
+    if not award then return nil, sformat("%s (%s)", damaged, err) end
+    tinsert(results.awards, award)
+  end
+  if type(raw.present) == "table" then
+    results.present = {}
+    for _, name in ipairs(raw.present) do
+      local clean = private.cleanText(name, 48)
+      if clean then tinsert(results.present, clean) end
+    end
+  end
+  return results
 end
 --#endregion
 

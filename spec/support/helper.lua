@@ -119,6 +119,7 @@ function WowStub.reset(opts)
   WowStub.now = opts.now or 1765310400
   WowStub.time = 1000
   WowStub.timers = {}
+  WowStub.tickers = {} -- C_Timer.NewTicker callbacks, run them to stand in for a tick
   WowStub.units = opts.units or { player = { "Me", "Self" } }
   WowStub.printed = {}
   WowStub.aliases = opts.aliases or {}
@@ -158,7 +159,10 @@ function WowStub.reset(opts)
   _G.C_AddOns = { GetAddOnMetadata = function() return "1.0.11" end }
   _G.C_Timer = {
     After = function(seconds, fn) table.insert(WowStub.timers, { seconds = seconds, fn = fn }) end,
-    NewTicker = function() return { Cancel = function() end } end,
+    NewTicker = function(seconds, fn)
+      table.insert(WowStub.tickers, fn)
+      return { Cancel = function() end }
+    end,
     NewTimer = function(seconds, fn)
       table.insert(WowStub.timers, { seconds = seconds, fn = fn })
       return { Cancel = function() end }

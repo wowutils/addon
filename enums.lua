@@ -60,12 +60,15 @@ ns.enums = {
     syncListRequest = "P",
     itemCache = "Q",
     craftingOrders = "R",
-    -- soft reserves, the only types sent and accepted on group channels (raid/party)
+    -- soft reserves, the only types sent and accepted on group channels (raid/party), award aside
     reservesActive = "S", -- host -> raid, the active list's code and fingerprint
     reservesListShare = "T", -- host -> raid, one whole list
     reservesListRequest = "U", -- raider -> host, a list the raid follows that we don't hold
     versionPing = "V", -- who runs an addon with soft reserves
     versionPong = "W", -- answer to versionPing: version, protocol, name
+    reservesAward = "X", -- host -> guild, one award (formats.md F4). the only soft reserve type on GUILD
+    rollStart = "Y", -- host -> raid, a roll opened: id, item, seconds
+    rollChoice = "Z", -- raider -> raid, the button picked for a roll: id, SR/MS/OS
   },
   ---@class wowutils_enums_chatChannels
   chatChannels = {

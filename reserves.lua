@@ -6,7 +6,8 @@ local addon_name, ns = ...
 
 -- Soft reserves in game (package A1): imported and pasted lists, the host's active list and its raid
 -- share, the item tooltip, the drop announce, "!sr" whispers, "/wu sr missing" and the raid version
--- check. The formats and every rule that only reads them live in reservesFormat.lua.
+-- check. The formats and every rule that only reads them live in reservesFormat.lua, rolls and awards in
+-- reservesRolls.lua.
 --
 -- Most of the client API used here has never been called by this addon on Forever. Each such call is
 -- made only when the function exists, and what was detected or done first goes to a small saved log
@@ -371,6 +372,7 @@ end
 
 ---@type table<string, fun(data:string, sender:string)>
 local handlers = {}
+private.handlers = handlers -- reservesRolls.lua adds the roll types
 
 handlers[types.reservesActive] = function(data, sender)
   local rawCode, fingerprint = strsplit("^", data, 2)
@@ -477,6 +479,8 @@ do
     for slug, reply in pairs(heard) do
       if GetTime() - reply.at < heardKeepTime then
         pending[slug] = reply
+      else
+        heard[slug] = nil -- clearing an existing key mid pairs() is fine
       end
     end
     pending[ns.helpers.NormalizeCharacterName(ns.me.name)] = { version = ns.version.versionStr, protocol = F.protocolVersion }
@@ -545,7 +549,7 @@ do
     end
     if ns.restrictedAddonMessages then -- same rule the addon message queue follows
       if chatType == "WHISPER" then
-        logOnce("chatDropped:whisper", "chat is restricted, a whisper reply was dropped")
+        logOnce("chatDropped:whisper:" .. tostring(target), "chat is restricted, a whisper reply to '%s' was dropped", target)
         return
       end
       logOnce("chatHeld", "chat is restricted, holding %s lines until it lifts", chatType)
@@ -578,8 +582,11 @@ end
 do
   local announced = {} -- per session, a re-opened corpse fires LOOT_READY again
   ---Called from the LOOT_READY loop in randomThings.lua with every item in the window.
-  ---@param items {itemLink:string, sourceGuid:string?}[]
+  ---@param items {itemLink:string, sourceGuid:string?, slot:number?, quality:number?}[]
   function ns.reserves.OnLootWindow(items)
+    if ns.reserves.rolls then
+      ns.reserves.rolls.OnLootWindow(items)
+    end
     if not ns.reserves.IsHost() then return end
     local list = ns.reserves.GetActiveList()
     if not list then return end
@@ -755,7 +762,16 @@ function ns.reserves.SlashCommand(args)
   elseif command == "log" then
     local lines = WowUtilsDB.localData.softresLog or {}
     ns.gui:ShowDetail("Soft reserve log", #lines > 0 and tconcat(lines, "\n") or "Nothing logged yet.")
+  elseif command == "roll" then
+    ns.reserves.rolls.RollCommand(rest)
+  elseif command == "free" then
+    ns.reserves.rolls.FreeCommand(rest)
+  elseif command == "results" then
+    ns.reserves.rolls.ShowResults(rest ~= "" and rest or nil)
   else
     ns.gui:ShowReserves()
   end
 end
+
+-- reservesRolls.lua builds the roll window and the award log on the same group helpers and handlers
+ns.reserves.internal = private

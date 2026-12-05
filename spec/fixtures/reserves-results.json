@@ -1,0 +1,27 @@
+{
+  "v": 1,
+  "listCode": "K7Q2MX",
+  "awards": [
+    {
+      "id": "Player-6000-0A1B2C3D:1765313000:17078:1",
+      "listCode": "K7Q2MX",
+      "itemId": 17078,
+      "itemLink": "|cffa335ee|Hitem:17078::::::::60:::::|h[Sapphiron Drape]|h|r",
+      "winner": "Tamsin Vale",
+      "rollType": "SR",
+      "roll": 87,
+      "at": 1765313000,
+      "instanceId": 249
+    },
+    {
+      "id": "Player-6000-0A1B2C3D:1765313060:18423:1",
+      "listCode": "K7Q2MX",
+      "itemId": 18423,
+      "itemLink": "|cffa335ee|Hitem:18423::::::::60:::::|h[Head of Onyxia]|h|r",
+      "winner": "Rowzy Forsen",
+      "rollType": "FREE",
+      "at": 1765313060
+    }
+  ],
+  "present": ["Me Self", "Tamsin Vale", "Rowzy Forsen"]
+}

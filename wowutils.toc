@@ -29,6 +29,7 @@ notifications.lua
 tooltip.lua
 rclc.lua
 reserves.lua
+reservesRolls.lua
 dataImport.lua
 gui.lua
 randomThings.lua

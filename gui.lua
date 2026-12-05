@@ -1517,6 +1517,19 @@ function GUI:CreateReservesPanel(parent)
     ns.reserves.SlashCommand("share")
   end)
 
+  -- the WUR1: string for the active list, to paste on the site when no bridge carries the awards
+  local resultsButton = CreateButton(parent, "Results", 64, 22)
+  resultsButton:SetPoint("RIGHT", shareButton, "LEFT", -6, 0)
+  resultsButton:SetScript("OnClick", function()
+    ns.reserves.rolls.ShowResults(ns.reserves.GetActiveCode())
+  end)
+
+  local rollsButton = CreateButton(parent, "Rolls", 52, 22)
+  rollsButton:SetPoint("RIGHT", resultsButton, "LEFT", -6, 0)
+  rollsButton:SetScript("OnClick", function()
+    GUI:ShowRollWindow()
+  end)
+
   local pasteLabel = CreateOptionLabel(parent, "Paste list")
   pasteLabel:SetPoint("TOPLEFT", activeLabel, "BOTTOMLEFT", 0, -22)
 
@@ -1594,7 +1607,8 @@ function GUI:CreateReservesPanel(parent)
     return false
   end
   itemWatcher:SetScript("OnEvent", function(_, _, itemId, success)
-    if not success or refreshQueued or not IsShownItem(itemId) then return end
+    -- nil counts as success, the Forever client may not pass the argument at all
+    if success == false or refreshQueued or not IsShownItem(itemId) then return end
     refreshQueued = true
     C_Timer.After(0.3, function()
       refreshQueued = false
@@ -1633,6 +1647,294 @@ function GUI:ShowReserves()
     end
   end
 end
+
+--#region roll windows (soft reserves)
+local ROLL_ROWS = 15
+local LOOT_ROWS = 6
+local ROLL_ROW_HEIGHT = 20
+local ROLL_TYPE_COLORS = { SR = "ff60d080", MS = "ffe8e8f0", OS = "ff9aa0b0" }
+
+---a small movable window in the shared look, title and close button in the header
+---@param name string global frame name
+---@param width number
+---@param height number
+---@param titleText string
+local function CreateSmallWindow(name, width, height, titleText)
+  local frame = CreateFrame("Frame", name, UIParent, "BackdropTemplate")
+  frame:SetSize(width, height)
+  frame:SetMovable(true)
+  frame:EnableMouse(true)
+  frame:SetClampedToScreen(true)
+  frame:RegisterForDrag("LeftButton")
+  frame:SetScript("OnDragStart", frame.StartMoving)
+  frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+  ApplyWindowTheme(frame)
+  frame:SetFrameStrata("HIGH")
+  frame:SetBackdropColor(unpack(COLORS.windowSolid))
+  frame:Hide()
+
+  local header = frame:CreateTexture(nil, "ARTWORK")
+  header:SetColorTexture(unpack(COLORS.header))
+  header:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
+  header:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -1, -1)
+  header:SetHeight(28)
+
+  local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  title:SetPoint("LEFT", header, "LEFT", 10, 0)
+  title:SetText(titleText)
+  title:SetTextColor(unpack(COLORS.text))
+
+  local closeBtn = CreateButton(frame, "X", 22, 20)
+  closeBtn:SetPoint("RIGHT", header, "RIGHT", -6, 0)
+  closeBtn:SetScript("OnClick", function() frame:Hide() end)
+
+  frame.header = header
+  return frame
+end
+
+---an item link in a font string, with the item's tooltip on hover
+---@param parent Frame
+---@param width number
+local function CreateItemLine(parent, width)
+  local holder = CreateFrame("Frame", nil, parent)
+  holder:SetSize(width, ROLL_ROW_HEIGHT)
+  local text = holder:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  text:SetAllPoints()
+  text:SetJustifyH("LEFT")
+  text:SetWordWrap(false)
+  holder.text = text
+  holder:EnableMouse(true)
+  holder:SetScript("OnEnter", function(self)
+    if not self.link then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetHyperlink(self.link)
+    GameTooltip:Show()
+  end)
+  holder:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  function holder:SetLink(link)
+    self.link = link
+    self.text:SetText(link or "")
+  end
+  return holder
+end
+
+---The host's window: the open loot window's items to start a roll from, the rolls in order with a flip
+---and a give per roller, and a free award to the target.
+function GUI:CreateRollWindow()
+  if self.rollFrame then return end
+  local frame = CreateSmallWindow("WowUtilsRollWindow", 420, 120 + (LOOT_ROWS + ROLL_ROWS) * ROLL_ROW_HEIGHT, "Loot rolls")
+  frame:SetPoint("CENTER", UIParent, "CENTER", 260, 40)
+  tinsert(UISpecialFrames, "WowUtilsRollWindow")
+
+  local lootLabel = CreateOptionLabel(frame, "In the loot window")
+  lootLabel:SetPoint("TOPLEFT", frame.header, "BOTTOMLEFT", 10, -8)
+
+  local secondsLabel = CreateOptionLabel(frame, "Seconds")
+  local seconds = CreateFrame("EditBox", nil, frame, "BackdropTemplate")
+  seconds:SetSize(36, 18)
+  seconds:SetPoint("TOPRIGHT", frame.header, "BOTTOMRIGHT", -10, -5)
+  seconds:SetAutoFocus(false)
+  seconds:SetNumeric(true)
+  seconds:SetMaxLetters(3)
+  seconds:SetFontObject(GameFontHighlightSmall)
+  seconds:SetTextInsets(4, 4, 0, 0)
+  seconds:SetText(tostring(ns.reserves.rolls.defaultSeconds))
+  seconds:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  seconds:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+  ApplyFlatTheme(seconds, COLORS.button)
+  secondsLabel:SetPoint("RIGHT", seconds, "LEFT", -6, 0)
+
+  local lootRows = {}
+  for i = 1, LOOT_ROWS do
+    local row = CreateFrame("Frame", nil, frame)
+    row:SetSize(400, ROLL_ROW_HEIGHT)
+    row:SetPoint("TOPLEFT", lootLabel, "BOTTOMLEFT", 0, -4 - (i - 1) * ROLL_ROW_HEIGHT)
+    row.item = CreateItemLine(row, 320)
+    row.item:SetPoint("LEFT", row, "LEFT", 0, 0)
+    row.roll = CreateButton(row, "Roll", 56, 18)
+    row.roll:SetPoint("RIGHT", row, "RIGHT", -10, 0)
+    row.roll:SetScript("OnClick", function()
+      local ok, message = ns.reserves.rolls.StartRoll(row.item.link, seconds:GetNumber())
+      if not ok then ns.print(message) end
+    end)
+    lootRows[i] = row
+  end
+
+  local rollHeader = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  rollHeader:SetPoint("TOPLEFT", lootLabel, "BOTTOMLEFT", 0, -12 - LOOT_ROWS * ROLL_ROW_HEIGHT)
+  rollHeader:SetPoint("RIGHT", frame, "RIGHT", -10, 0)
+  rollHeader:SetJustifyH("LEFT")
+  rollHeader:SetTextColor(unpack(COLORS.text))
+
+  local rollRows = {}
+  for i = 1, ROLL_ROWS do
+    local row = CreateFrame("Frame", nil, frame)
+    row:SetSize(400, ROLL_ROW_HEIGHT)
+    row:SetPoint("TOPLEFT", rollHeader, "BOTTOMLEFT", 0, -4 - (i - 1) * ROLL_ROW_HEIGHT)
+    row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.name:SetPoint("LEFT", row, "LEFT", 0, 0)
+    row.name:SetWidth(170)
+    row.name:SetJustifyH("LEFT")
+    row.roll = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.roll:SetPoint("LEFT", row.name, "RIGHT", 6, 0)
+    row.roll:SetWidth(90)
+    row.roll:SetJustifyH("LEFT")
+    row.give = CreateButton(row, "Give", 50, 18)
+    row.give:SetPoint("RIGHT", row, "RIGHT", -10, 0)
+    row.give:SetScript("OnClick", function() ns.reserves.rolls.AwardRoll(row.slug) end)
+    row.flip = CreateButton(row, "Flip", 50, 18)
+    row.flip:SetPoint("RIGHT", row.give, "LEFT", -4, 0)
+    row.flip:SetScript("OnClick", function() ns.reserves.rolls.FlipRoll(row.slug) end)
+    rollRows[i] = row
+  end
+
+  local endButton = CreateButton(frame, "End roll", 80, 22)
+  endButton:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 10, 10)
+  endButton:SetScript("OnClick", function() ns.reserves.rolls.EndRoll() end)
+
+  local freeButton = CreateButton(frame, "Give free to target", 130, 22)
+  freeButton:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -10, 10)
+  freeButton:SetScript("OnClick", function() ns.reserves.rolls.FreeCommand("") end)
+
+  local function Refresh()
+    local rolls = ns.reserves.rolls
+    local loot = rolls.GetLootItems()
+    for i, row in ipairs(lootRows) do
+      local item = loot[i]
+      row.item:SetLink(item and item.itemLink)
+      row:SetShown(item ~= nil)
+    end
+    lootLabel:SetText(#loot > 0 and "In the loot window" or "Open the loot, or /wu sr roll [item]")
+
+    local session = rolls.GetSession()
+    local sorted = session and ns.reservesFormat.SortedRolls(session) or {}
+    local open = session and GetTime() <= session.endsAt
+    if session then
+      rollHeader:SetText(sformat("%s  %s", session.itemLink, open and sformat("%ds left", math.ceil(session.endsAt - GetTime())) or "closed"))
+    else
+      rollHeader:SetText("No roll yet")
+    end
+    for i, row in ipairs(rollRows) do
+      local roll = sorted[i]
+      row:SetShown(roll ~= nil)
+      if roll then
+        row.slug = roll.slug
+        local given = session.awarded[roll.slug]
+        row.name:SetText(given and sformat("%s (given)", roll.name) or roll.name)
+        row.roll:SetText(sformat("|c%s%s|r", ROLL_TYPE_COLORS[roll.rollType] or "ffffffff", ns.reservesFormat.RollText(roll)))
+        row.give:SetEnabled(not given)
+      end
+    end
+    endButton:SetEnabled(open and true or false)
+  end
+
+  -- the countdown, a few times a second while a roll is open
+  local elapsed = 0
+  frame:SetScript("OnUpdate", function(_, delta)
+    elapsed = elapsed + delta
+    if elapsed < 0.25 then return end
+    elapsed = 0
+    local session = ns.reserves.rolls.GetSession()
+    if session and GetTime() <= session.endsAt + 1 then Refresh() end
+  end)
+  frame:SetScript("OnShow", Refresh)
+
+  self.rollFrame = frame
+  self.rollRefresh = Refresh
+end
+
+function GUI:ShowRollWindow()
+  self:CreateRollWindow()
+  self.rollFrame:Show()
+  self.rollRefresh()
+end
+
+---The raider's window for a roll the host opened: SR (only with a reserve on the item), MS and OS, each
+---doing the same server roll /roll does.
+function GUI:CreateRaiderRollWindow()
+  if self.raiderRollFrame then return end
+  local frame = CreateSmallWindow("WowUtilsRaiderRollWindow", 320, 96, "Roll")
+  frame:SetPoint("CENTER", UIParent, "CENTER", 0, 160)
+
+  local item = CreateItemLine(frame, 300)
+  item:SetPoint("TOPLEFT", frame.header, "BOTTOMLEFT", 10, -6)
+
+  local status = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  status:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -10, 14)
+  status:SetTextColor(unpack(COLORS.muted))
+
+  local buttons = {}
+  local previous
+  for _, choice in ipairs({ "SR", "MS", "OS" }) do
+    local button = CreateButton(frame, choice, 56, 22)
+    if previous then
+      button:SetPoint("LEFT", previous, "RIGHT", 6, 0)
+    else
+      button:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 10, 10)
+    end
+    button:SetScript("OnClick", function()
+      ns.reserves.rolls.Pick(choice)
+      GUI.raiderRollRefresh()
+    end)
+    buttons[choice] = button
+    previous = button
+  end
+
+  local function Refresh()
+    local offered = ns.reserves.rolls.GetOffered()
+    if not offered then
+      frame:Hide()
+      return
+    end
+    item:SetLink(offered.itemLink)
+    local left = offered.endsAt - GetTime()
+    local open = left >= 0 and not offered.picked
+    -- SR only for a reserve on this item, the host would count it as MS anyway
+    buttons.SR:SetShown(offered.reserved)
+    buttons.MS:ClearAllPoints()
+    if offered.reserved then
+      buttons.MS:SetPoint("LEFT", buttons.SR, "RIGHT", 6, 0)
+    else
+      buttons.MS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 10, 10)
+    end
+    for _, button in pairs(buttons) do
+      button:SetEnabled(open)
+    end
+    if offered.picked then
+      status:SetText(sformat("Rolled %s", offered.picked))
+    elseif left >= 0 then
+      status:SetText(sformat("%ds left", math.ceil(left)))
+    else
+      status:SetText("Closed")
+    end
+    if left < -5 then frame:Hide() end
+  end
+
+  local elapsed = 0
+  frame:SetScript("OnUpdate", function(_, delta)
+    elapsed = elapsed + delta
+    if elapsed < 0.25 then return end
+    elapsed = 0
+    Refresh()
+  end)
+
+  self.raiderRollFrame = frame
+  self.raiderRollRefresh = Refresh
+end
+
+function GUI:ShowRaiderRoll()
+  self:CreateRaiderRollWindow()
+  self.raiderRollFrame:Show()
+  self.raiderRollRefresh()
+end
+
+---rolls, choices and the loot window change from events and raid messages
+function GUI:OnRollChanged()
+  if self.rollFrame and self.rollFrame:IsShown() then
+    self.rollRefresh()
+  end
+end
+--#endregion
 
 function GUI:Create()
   if self.frame then
@@ -1949,7 +2251,7 @@ end
 SLASH_WOWUTILS1 = "/wowutils"
 SLASH_WOWUTILS2 = "/wu"
 SlashCmdList.WOWUTILS = function(msg)
-  -- "/wu sr ..." is soft reserves (missing, versions, share), anything else toggles the window
+  -- "/wu sr ..." is soft reserves (missing, versions, share, roll, free, results), anything else toggles the window
   local command, rest = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
   if command and command:lower() == "sr" and ns.reserves then
     ns.reserves.SlashCommand(rest)

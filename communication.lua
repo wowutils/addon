@@ -43,7 +43,14 @@ local groupMessageTypes = {
   [ns.enums.addonMessagesTypes.reservesListRequest] = true,
   [ns.enums.addonMessagesTypes.versionPing] = true,
   [ns.enums.addonMessagesTypes.versionPong] = true,
+  [ns.enums.addonMessagesTypes.rollStart] = true,
+  [ns.enums.addonMessagesTypes.rollChoice] = true,
 }
+-- an award goes to the guild instead, so every guildmate's file carries it to the bridge (R5). 1.0.11
+-- reads it as guild data: the payload is json, "{" is no data type, and it is dropped with a debug line
+local awardType = ns.enums.addonMessagesTypes.reservesAward
+local maxAwardPayload = 2*1024
+local maxAwardData = 4*1024
 local groupDistributions = { RAID = true, PARTY = true, INSTANCE_CHAT = true }
 -- base64 of a zlib'd list share is a few KB, anything far past that is dropped before it is inflated.
 -- zlib tops out around 1000:1, so a crafted 16 KB payload can still inflate to roughly 12 MB once
@@ -76,6 +83,19 @@ ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, s
     local dataString = private.prepString(compressedData, false)
     if dataString and #dataString <= maxGroupData then
       ns.reserves.OnGroupMessage(msgType, dataString, channel, sender)
+    end
+    return
+  end
+  if msgType == awardType then
+    -- only the GUILD channel gets this far. a client without reserves (retail) doesn't decompress it
+    if not ns.reserves then return end
+    if type(compressedData) ~= "string" or #compressedData > maxAwardPayload then
+      ns.Debug.print("dropping an oversized award from '%s' (#%s)", sender, compressedData and #compressedData or 0)
+      return
+    end
+    local dataString = private.prepString(compressedData, false)
+    if dataString and #dataString <= maxAwardData then
+      ns.reserves.OnGuildAward(dataString, sender, idType == "S" and id or nil)
     end
     return
   end
@@ -426,7 +446,11 @@ local typePrio = { -- lower goes first
   [msgTypes.reservesListRequest] = 1,
   [msgTypes.versionPing] = 1,
   [msgTypes.versionPong] = 1,
+  [msgTypes.rollStart] = 1,
+  [msgTypes.rollChoice] = 1,
   [msgTypes.reservesListShare] = 2,
+  -- small and written once per item, ahead of the item and crafting caches that can queue for minutes
+  [msgTypes.reservesAward] = 2,
 }
 local defaultPrio = 3
 local agingStep = 30 -- seconds waited per prio level gained, keeps low prio from starving
@@ -944,6 +968,14 @@ function ns.communication.SendGroupMessage(addonMessagesType, msgOrBuilder, opts
   assert(groupMessageTypes[addonMessagesType], "not a group message type")
   if not IsInGroup() then return end
   private.sendAddonMessage(addonMessagesType, msgOrBuilder, ns.enums.chatChannels.group, nil, false, opts)
+end
+
+---One award to the guild (R5). Keyed by the award id, so awards handed out together each go out.
+---@param awardId string
+---@param payload string the award's json
+function ns.communication.SendAward(awardId, payload)
+  if not IsInGuild() then return end
+  private.sendAddonMessage(awardType, payload, ns.enums.chatChannels.guild, nil, false, { subKey = awardId })
 end
 
 function ns.communication.guildStatusUpdate()

@@ -113,6 +113,7 @@ end
 ---@field lootWindows table<string, wowutilsLocalData_lootWindowData>
 ---@field reserves wowutils_reservesStore soft reserve lists, forever only
 ---@field awards table<string, wowutils_award> award log (formats.md F4), keyed by award id, forever only
+---@field presence table<string, wowutils_presence> raid members per list code (formats.md F4b), forever only
 ---@field softresLog string[] last 200 soft reserve log lines, kept without debug mode so a real raid leaves a trace
 
 ---@class wowutilsLocalData_lootWindowData
@@ -422,6 +423,9 @@ if ns.IsForever then
   end
   if not WowUtilsDB.localData.awards then
     WowUtilsDB.localData.awards = {}
+  end
+  if not WowUtilsDB.localData.presence then -- who was in the raid per list code (formats.md F4b)
+    WowUtilsDB.localData.presence = {}
   end
   if not WowUtilsDB.localData.softresLog then -- what the soft reserve code detected and did, /wu sr log
     WowUtilsDB.localData.softresLog = {}
@@ -997,6 +1001,10 @@ do
     local prunedAwards = ns.reservesFormat.PruneAwards(WowUtilsDB.localData.awards, GetServerTime())
     if prunedAwards > 0 then
       ns.Debug.print("removed %s award(s) older than 30 days", prunedAwards)
+    end
+    local prunedPresence = ns.reservesFormat.PrunePresence(WowUtilsDB.localData.presence, GetServerTime())
+    if prunedPresence > 0 then
+      ns.Debug.print("removed %s presence record(s) older than 30 days", prunedPresence)
     end
   end
 end

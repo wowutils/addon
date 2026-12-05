@@ -23,6 +23,9 @@ local function newAddon(opts)
         table.insert(ns.received, { msgType = msgType, data = data, channel = channel, sender = sender })
       end,
       LogOnce = function(key, str) table.insert(ns.logged, str) end,
+      OnGuildAward = function(data, sender, sourceId)
+        table.insert(ns.received, { msgType = "X", data = data, channel = "GUILD", sender = sender, sourceId = sourceId })
+      end,
     }
   end
   ns.inflated = 0
@@ -152,6 +155,56 @@ describe("raid list share", function()
     ns.communication.msgHandlers.wowutilsS("wowutilsS", message, "RAID", "Someone Else")
     assert.equals(1, ns.inflated)
     assert.equals(0, #ns.received)
+  end)
+
+  it("carries an award to every guildmate over the guild channel", function()
+    local ns = newAddon({ inGroup = true, inRaid = true })
+    local json = '{"id":"Player-6000-0A1B2C3D:1765313000:17078:1"}'
+    ns.communication.SendAward("Player-6000-0A1B2C3D:1765313000:17078:1", json)
+    assert.equals(1, #ns.wire)
+    assert.equals("guild", ns.wire[1].distribution)
+    ns.deliver("Host Leader")
+    assert.same({ { msgType = "X", data = json, channel = "GUILD", sender = "Host Leader", sourceId = "6000-0A1B2C3D" } }, ns.received)
+  end)
+
+  it("keeps awards off group channels", function()
+    local ns = newAddon({ inGroup = true, inRaid = true })
+    ns.communication.msgHandlers.wowutilsS("wowutilsS", ns.encodeMessage("X", "{}"), "RAID", "Someone Else")
+    assert.same({}, ns.received)
+  end)
+
+  it("doesn't inflate an award on a client without soft reserves", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, retail = true })
+    local reachedGuildData = 0
+    ns.mapping.toRealData["{"] = function() reachedGuildData = reachedGuildData + 1 end
+    ns.communication.msgHandlers.wowutilsS("wowutilsS", ns.encodeMessage("X", "{}"), "GUILD", "Someone Else")
+    assert.equals(0, ns.inflated)
+    assert.equals(0, reachedGuildData)
+  end)
+
+  it("drops an oversized award before inflating it", function()
+    local ns = newAddon({ inGroup = true, inRaid = true })
+    local message = "X0010010S6000-0B0B0B0B@" .. string.rep("A", 4 * 1024)
+    ns.communication.msgHandlers.wowutilsS("wowutilsS", message, "GUILD", "Someone Else")
+    assert.equals(0, ns.inflated)
+    assert.same({}, ns.received)
+  end)
+
+  it("sends an award ahead of a queued item cache", function()
+    local ns = newAddon({ inGroup = true, inRaid = true })
+    ns.config.itemCacheSync = true
+    -- a busy lane holds the queue, so both wait and the priorities pick the order
+    ChatThrottleLib.Prio = { NORMAL = { Ring = { pos = true } } }
+    local data = { guid = "Player-6000-0C0C0C0C", droptimizerKey = "other-char", itemCache2 = {} }
+    ns.mapping.ConvertGuidToMsgFormat = function() return "6000-0C0C0C0C" end
+    ns.mapping.GetMsgData = function() return "Qitems" end
+    ns.communication.SendItemsFromSpecificCharacter(data)
+    WowStub.time = WowStub.time + 20 -- past the relay jitter
+    ns.communication.SendAward("award-1", "{}")
+    ChatThrottleLib.Prio = nil
+    for _, tick in ipairs(WowStub.tickers) do tick() end
+    assert.equals(1, #ns.wire)
+    assert.matches("^X", ns.wire[1].text)
   end)
 
   it("drops an oversized group message before inflating it", function()
