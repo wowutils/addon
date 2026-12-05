@@ -464,7 +464,7 @@ function ns.reserves.OnGuildAward(data, sender, sourceId)
   if stored then
     log("stored award %s from '%s'%s", award.id, sender, evicted and sformat(", %s made room", evicted) or "")
   elseif reason ~= "already stored" then
-    logOnce("awardRefused:" .. sender .. ":" .. reason:match("^%S+ %S+"), "an award from '%s' wasn't stored: %s", sender, reason)
+    logOnce("awardRefused:" .. sender .. ":" .. (reason:gsub(",? its time %-?%d+$", "")), "an award from '%s' wasn't stored: %s", sender, reason)
   end
 end
 --#endregion

@@ -720,6 +720,20 @@ describe("award broadcast (R5, R77)", function()
     assert.matches("wasn't stored: older than every award kept", logText(), 1, true)
   end)
 
+  it("logs each cap that refuses one sender's award, not only the first", function()
+    local ns = newAddon()
+    ns.reservesFormat.maxHeardPerSender = 2
+    ns.reservesFormat.maxAwards = 3
+    heard(ns, "0B0B0B0B", NOW - 60, "Rowzy Forsen")
+    heard(ns, "0C0C0C0C", NOW - 30, "Rowzy Forsen")
+    heard(ns, "0D0D0D0D", NOW - 20, "Bob Smith")
+    heard(ns, "0E0E0E0E", NOW - 29 * DAY, "Rowzy Forsen") -- refused by the sender cap
+    ns.reservesFormat.maxHeardPerSender = 200
+    heard(ns, "0F0F0F0F", NOW - 28 * DAY, "Rowzy Forsen") -- refused by the full log
+    assert.matches("older than every award kept from this sender", logText(), 1, true)
+    assert.matches("older than every award kept in the full log", logText(), 1, true)
+  end)
+
   it("ignores an award whose id names another loot master than the sender", function()
     local ns = newAddon()
     ns.reserves.OnGuildAward(payload(ns), "Rowzy Forsen", "6000-0C0C0C0C")
