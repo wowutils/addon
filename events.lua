@@ -246,6 +246,9 @@ function ns.events.ADDON_RESTRICTION_STATE_CHANGED(type, state)
   ns.restrictedAddonMessages = state ~= Enum.AddOnRestrictionState.Inactive
   if not ns.restrictedAddonMessages then
     ns.communication.AddonMessageRestrictionsLifted()
+    if ns.reserves then
+      ns.reserves.ChatRestrictionsLifted()
+    end
   end
   ns.Debug.print("ns.restrictedAddonMessages changed: '%s'", ns.restrictedAddonMessages)
 end

@@ -54,6 +54,12 @@ ns.reservesFormat = {
   activeKeepTime = 12*60*60, -- a pick or a host broadcast stops counting after a raid night
   windowLead = 2*60*60, -- a night's list becomes the default this long before the night starts
   windowLength = 8*60*60, -- 6 hours of raid plus 2 hours of grace, the night window from R43
+  -- lists arrive from strangers too (pastes, raid shares), so their size is bounded. a 40 player raid
+  -- with a few reserves each is a few KB of json, these leave plenty of room above that
+  maxListBytes = 64*1024,
+  maxEntries = 80,
+  maxItemsPerEntry = 10,
+  maxHard = 100,
 }
 local F = ns.reservesFormat
 local private = {}
@@ -94,16 +100,21 @@ do
       local c = strsub(str, s + 1, s + 1)
       if c == "u" then
         local hex = strsub(str, s + 2, s + 5)
-        local n = #hex == 4 and tonumber(hex, 16)
+        local n = hex:match("^%x%x%x%x$") and tonumber(hex, 16)
         if not n then fail(s, "bad \\u escape") end
         i = s + 6
         -- a surrogate pair is one character spread over two escapes
-        if n >= 0xD800 and n <= 0xDBFF and strsub(str, i, i + 1) == "\\u" then
-          local low = tonumber(strsub(str, i + 2, i + 5), 16)
+        if n >= 0xD800 and n <= 0xDBFF then
+          local lowHex = strsub(str, i, i + 1) == "\\u" and strsub(str, i + 2, i + 5)
+          local low = lowHex and lowHex:match("^%x%x%x%x$") and tonumber(lowHex, 16)
           if low and low >= 0xDC00 and low <= 0xDFFF then
             n = 0x10000 + (n - 0xD800) * 0x400 + (low - 0xDC00)
             i = i + 6
+          else
+            n = 0xFFFD -- half a pair is no character, encoding it alone would be invalid utf-8
           end
+        elseif n >= 0xDC00 and n <= 0xDFFF then
+          n = 0xFFFD
         end
         tinsert(parts, toUtf8(n))
       elseif escapes[c] then
@@ -275,7 +286,7 @@ end
 
 ---@param value any
 ---@return string?
-function private.cleanCode(value)
+function F.CleanCode(value)
   if type(value) ~= "string" then return nil end
   -- codes travel in addon message payloads and chat, so keep them to plain characters
   if not value:match("^[%w_%-]+$") or #value > 32 then return nil end
@@ -296,7 +307,7 @@ end
 ---@return string? err
 function F.ParseList(raw)
   if type(raw) ~= "table" then return nil, "not a reserve list" end
-  local code = private.cleanCode(raw.code)
+  local code = F.CleanCode(raw.code)
   if not code then return nil, "the list has no code" end
   ---@type wowutils_reserveList
   local list = {
@@ -310,13 +321,15 @@ function F.ParseList(raw)
     hard = {},
   }
   if type(raw.entries) == "table" then
-    for _, rawEntry in ipairs(raw.entries) do
+    for index, rawEntry in ipairs(raw.entries) do
+      if index > F.maxEntries then break end
       local name = type(rawEntry) == "table" and private.cleanText(rawEntry.name, 48)
       if name and ns.helpers.NormalizeCharacterName(name) then
         ---@type wowutils_reserveEntry
         local entry = { name = name, class = private.cleanClass(rawEntry.class), items = {} }
         if type(rawEntry.items) == "table" then
-          for _, rawItem in ipairs(rawEntry.items) do
+          for itemIndex, rawItem in ipairs(rawEntry.items) do
+            if itemIndex > F.maxItemsPerEntry then break end
             local itemId = type(rawItem) == "table" and private.cleanInteger(rawItem.itemId)
             if itemId and itemId > 0 then
               tinsert(entry.items, { itemId = itemId, bonus = private.cleanInteger(rawItem.bonus) or 0 })
@@ -328,7 +341,8 @@ function F.ParseList(raw)
     end
   end
   if type(raw.hard) == "table" then
-    for _, rawHard in ipairs(raw.hard) do
+    for index, rawHard in ipairs(raw.hard) do
+      if index > F.maxHard then break end
       local itemId = type(rawHard) == "table" and private.cleanInteger(rawHard.itemId)
       if itemId and itemId > 0 then
         tinsert(list.hard, {
@@ -399,14 +413,14 @@ function F.DecodeListString(str)
   if version > F.listStringVersion then
     return nil, "Update the WowUtils addon to import this list."
   end
-  if version < 1 or body == "" then return nil, "That reserve list string is damaged." end
+  if version < 1 or body == "" or #body > F.maxListBytes then return nil, "That reserve list string is damaged." end
   local ok, compressed = pcall(C_EncodingUtil.DecodeBase64, body)
   if not ok or type(compressed) ~= "string" or compressed == "" then
     return nil, "That reserve list string is damaged."
   end
   local json
   ok, json = pcall(C_EncodingUtil.DecompressString, compressed, Enum.CompressionMethod.Zlib)
-  if not ok or type(json) ~= "string" then
+  if not ok or type(json) ~= "string" or #json > F.maxListBytes then
     return nil, "That reserve list string is damaged."
   end
   local raw = F.DecodeJson(json)
@@ -438,6 +452,7 @@ end
 ---@return wowutils_reserveList? list
 ---@return string? err
 function F.DecodeListShare(payload)
+  if type(payload) ~= "string" or #payload > F.maxListBytes then return nil, "list too large" end
   local raw, err = F.DecodeJson(payload)
   if raw == nil then return nil, err end
   return F.ParseList(raw)

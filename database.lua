@@ -113,6 +113,7 @@ end
 ---@field lootWindows table<string, wowutilsLocalData_lootWindowData>
 ---@field reserves wowutils_reservesStore soft reserve lists, forever only
 ---@field awards table<string, wowutils_award> award log (formats.md F4), keyed by award id, forever only
+---@field softresLog string[] last 200 soft reserve log lines, kept without debug mode so a real raid leaves a trace
 
 ---@class wowutilsLocalData_lootWindowData
 ---@field seen number
@@ -293,7 +294,7 @@ WowUtilsDB = WowUtilsDB or {
     notifications = CopyTable(notificationDefaults),
     craftingOrders = ns.IsRetail and CopyTable(craftingOrderDefaults) or nil,
   },
-  localData = { lootWindows = {}, reserves = { lists = {} }, awards = {} },
+  localData = { lootWindows = {}, reserves = { lists = {} }, awards = {}, softresLog = {} },
 }
 
 WowUtilsDB.lastClient = WOW_PROJECT_ID
@@ -420,6 +421,9 @@ if not WowUtilsDB.localData.reserves.lists then
 end
 if not WowUtilsDB.localData.awards then
   WowUtilsDB.localData.awards = {}
+end
+if not WowUtilsDB.localData.softresLog then -- what the soft reserve code detected and did, /wu sr log
+  WowUtilsDB.localData.softresLog = {}
 end
 ---@type wowutils_ownChar|wowutils_ownChar_forever
 local charDB = WowUtilsDB.ownCharacters[ns.me.guid]

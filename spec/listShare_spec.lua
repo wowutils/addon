@@ -13,13 +13,24 @@ local function newAddon(opts)
     GetCurrentCharDB = function() return {} end,
     GetAllCharsDB = function() return {} end,
   }
-  ns.mapping = { toRealData = {} }
+  ns.mapping = { toRealData = {}, ConvertPartialGuidToGuid = function(id) return "Player-" .. id end }
+  ns.debugMode = opts and opts.debugMode
   ns.received = {}
-  ns.reserves = {
-    OnGroupMessage = function(msgType, data, channel, sender)
-      table.insert(ns.received, { msgType = msgType, data = data, channel = channel, sender = sender })
-    end,
-  }
+  ns.logged = {}
+  if not (opts and opts.retail) then -- retail never loads reserves.lua
+    ns.reserves = {
+      OnGroupMessage = function(msgType, data, channel, sender)
+        table.insert(ns.received, { msgType = msgType, data = data, channel = channel, sender = sender })
+      end,
+      LogOnce = function(key, str) table.insert(ns.logged, str) end,
+    }
+  end
+  ns.inflated = 0
+  local decompress = C_EncodingUtil.DecompressString
+  C_EncodingUtil.DecompressString = function(...)
+    ns.inflated = ns.inflated + 1
+    return decompress(...)
+  end
 
   -- ChatThrottleLib stand in: hands every chunk to the wire at once and reports it sent
   local wire = {}
@@ -38,6 +49,11 @@ local function newAddon(opts)
   WowStub.load(ns, { "communication.lua" })
 
   ns.wire = wire
+  ---a message as a sender on this format would put it on the wire, payload wrapped like prepString does
+  function ns.encodeMessage(msgType, payload)
+    local wrapped = C_EncodingUtil.EncodeBase64(C_EncodingUtil.CompressString(payload, Enum.CompressionMethod.Zlib))
+    return msgType .. "001001" .. "0" .. "S6000-0B0B0B0B@" .. wrapped
+  end
   ---delivers everything on the wire as the server would, to the receiving client's AceComm
   function ns.deliver(sender)
     local aceComm = LibStub("AceComm-3.0")
@@ -92,16 +108,48 @@ describe("raid list share", function()
     assert.equals(0, #ns.wire)
   end)
 
-  it("keeps guild types off group channels and group types off the guild channel", function()
+  it("works on a client without the instance group category", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, noInstanceCategory = true, debugMode = true })
+    ns.communication.SendGroupMessage(ns.enums.addonMessagesTypes.reservesActive, "K7Q2MX^abc")
+    assert.equals(1, #ns.wire)
+    assert.equals("raid", ns.wire[1].distribution)
+    assert.equals(1, #ns.logged)
+  end)
+
+  it("keeps guild types off group channels", function()
     local ns = newAddon({ inGroup = true, inRaid = true })
     local handler = ns.communication.msgHandlers.wowutilsS
-    local reachedGuildData = false
-    ns.mapping.toRealData = setmetatable({}, { __index = function() reachedGuildData = true end })
-    -- a guild data message (type A) arriving on the raid channel
-    handler("wowutilsS", "A0010010SGUID@payload", "RAID", "Someone Else")
-    assert.is_false(reachedGuildData)
-    -- a reserve message (type S) arriving on the guild channel
-    handler("wowutilsS", "S0010010S6000-0A1B2C3D@payload", "GUILD", "Someone Else")
+    local reachedGuildData = 0
+    ns.mapping.toRealData.X = function() reachedGuildData = reachedGuildData + 1 end
+    local message = ns.encodeMessage("A", "Xdata")
+    handler("wowutilsS", message, "RAID", "Someone Else")
+    assert.equals(0, reachedGuildData)
+    handler("wowutilsS", message, "GUILD", "Someone Else") -- the same message where it belongs
+    assert.equals(1, reachedGuildData)
+  end)
+
+  it("keeps group types off the guild channel", function()
+    local ns = newAddon({ inGroup = true, inRaid = true })
+    local handler = ns.communication.msgHandlers.wowutilsS
+    local message = ns.encodeMessage("S", "K7Q2MX^abc")
+    handler("wowutilsS", message, "GUILD", "Someone Else")
+    assert.equals(0, #ns.received)
+    handler("wowutilsS", message, "RAID", "Someone Else") -- the same message where it belongs
+    assert.equals(1, #ns.received)
+    assert.equals("K7Q2MX^abc", ns.received[1].data)
+  end)
+
+  it("doesn't inflate group messages on a client without soft reserves", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, retail = true })
+    ns.communication.msgHandlers.wowutilsS("wowutilsS", ns.encodeMessage("T", "{}"), "RAID", "Someone Else")
+    assert.equals(0, ns.inflated)
+  end)
+
+  it("drops an oversized group message before inflating it", function()
+    local ns = newAddon({ inGroup = true, inRaid = true })
+    local message = "T0010010S6000-0B0B0B0B@" .. string.rep("A", 20 * 1024)
+    ns.communication.msgHandlers.wowutilsS("wowutilsS", message, "RAID", "Someone Else")
+    assert.equals(0, ns.inflated)
     assert.equals(0, #ns.received)
   end)
 end)

@@ -97,8 +97,23 @@ local function createFrame()
   return frame
 end
 
+local function slug(name)
+  return (name:gsub("^[%s%-]+", ""):gsub("[%s%-]+$", ""):gsub("[%s%-]+", "-"):lower())
+end
+
+---A unit token's name, or the argument itself when it is a name. The client accepts names of group
+---members wherever it takes a unit, aliases stand in for spellings only the client would know.
+local function unitKey(unitOrName)
+  if WowStub.aliases[unitOrName] then unitOrName = WowStub.aliases[unitOrName] end
+  local name = WowStub.units[unitOrName]
+  if name then
+    return slug(name[2] and (name[1] .. " " .. name[2]) or name[1])
+  end
+  return slug(unitOrName)
+end
+
 ---Fresh globals for one spec. opts.units maps unit tokens to {first, last}.
----@param opts {now:number?, units:table?, inGroup:boolean?, inRaid:boolean?}?
+---@param opts {now:number?, units:table?, inGroup:boolean?, inRaid:boolean?, noInstanceCategory:boolean?, secret:table?}?
 function WowStub.reset(opts)
   opts = opts or {}
   WowStub.now = opts.now or 1765310400
@@ -106,11 +121,14 @@ function WowStub.reset(opts)
   WowStub.timers = {}
   WowStub.units = opts.units or { player = { "Me", "Self" } }
   WowStub.printed = {}
+  WowStub.aliases = opts.aliases or {}
 
   _G.WOW_PROJECT_MAINLINE = 1
   _G.WOW_PROJECT_CAMELOT = 18
   _G.WOW_PROJECT_ID = _G.WOW_PROJECT_CAMELOT
-  _G.LE_PARTY_CATEGORY_INSTANCE = 2
+  _G.LE_PARTY_CATEGORY_INSTANCE = (not opts.noInstanceCategory) and 2 or nil
+  _G.date = os.date
+  _G.issecretvalue = opts.secret and function(value) return opts.secret[value] == true end or nil
   _G.UNKNOWNOBJECT = "Unknown"
   local slots = { HEAD = 1, NECK = 2, SHOULDER = 3, BODY = 4, CHEST = 5, WAIST = 6, LEGS = 7, FEET = 8, WRIST = 9,
     HAND = 10, FINGER1 = 11, FINGER2 = 12, TRINKET1 = 13, TRINKET2 = 14, BACK = 15, MAINHAND = 16, OFFHAND = 17 }
@@ -162,11 +180,12 @@ function WowStub.reset(opts)
   end
   _G.UnitGUID = function() return "Player-6000-0A1B2C3D" end
   _G.UnitIsUnit = function(a, b)
-    return a == b or (a == "player" and b == "Me Self") or (b == "player" and a == "Me Self")
+    if a == nil or b == nil then return false end
+    return unitKey(a) == unitKey(b)
   end
   _G.IsInGuild = function() return true end
   _G.IsInGroup = function(category)
-    if category == LE_PARTY_CATEGORY_INSTANCE then return false end
+    if category ~= nil then return false end -- never in an instance group
     return opts.inGroup or false
   end
   _G.IsInRaid = function() return opts.inRaid or false end

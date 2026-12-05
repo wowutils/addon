@@ -45,10 +45,14 @@ local groupMessageTypes = {
   [ns.enums.addonMessagesTypes.versionPong] = true,
 }
 local groupDistributions = { RAID = true, PARTY = true, INSTANCE_CHAT = true }
+-- base64 of a zlib'd list share is a few KB, anything far past that is dropped before it is inflated
+local maxGroupPayload = 16*1024
+local maxGroupData = 64*1024
 ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, sender)
   if channel ~= "GUILD" then
-    -- group channels carry the soft reserve types only, everything else stays guild only
-    if not (groupDistributions[channel] and groupMessageTypes[msg:sub(1, 1)]) then return end
+    -- group channels carry the soft reserve types only, everything else stays guild only. a client
+    -- without reserves (retail) has no use for them, so it doesn't even decompress them
+    if not (ns.reserves and groupDistributions[channel] and groupMessageTypes[msg:sub(1, 1)]) then return end
   end
   if UnitIsUnit("player", sender) then return end
   local uncompressedData, compressedData = strsplit("@", msg, 2)
@@ -63,8 +67,12 @@ ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, s
   end
   if groupMessageTypes[msgType] then
     if channel == "GUILD" then return end -- never sent there, don't let it reach the guild data handlers
+    if type(compressedData) ~= "string" or #compressedData > maxGroupPayload then
+      ns.Debug.print("dropping an oversized group message from '%s' (#%s)", sender, compressedData and #compressedData or 0)
+      return
+    end
     local dataString = private.prepString(compressedData, false)
-    if dataString and ns.reserves then
+    if dataString and #dataString <= maxGroupData then
       ns.reserves.OnGroupMessage(msgType, dataString, channel, sender)
     end
     return
@@ -228,7 +236,12 @@ function private.confimChannel(prefChannel)
   end
   if private.groupChannels[prefChannel] then
     if not IsInGroup() then return nil end
-    return IsInGroup(LE_PARTY_CATEGORY_INSTANCE) and "instance_chat" or IsInRaid() and "raid" or "party"
+    -- the instance group category may not exist on every client, without it there is no instance chat
+    local inInstanceGroup = LE_PARTY_CATEGORY_INSTANCE and IsInGroup(LE_PARTY_CATEGORY_INSTANCE)
+    if LE_PARTY_CATEGORY_INSTANCE == nil and ns.reserves then
+      ns.reserves.LogOnce("noInstanceCategory", "LE_PARTY_CATEGORY_INSTANCE doesn't exist, group messages go to raid or party")
+    end
+    return inInstanceGroup and "instance_chat" or IsInRaid() and "raid" or "party"
   end
   geterrorhandler()("No channel found for" .. prefChannel)
 end

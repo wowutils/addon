@@ -9,8 +9,12 @@ local addon_name, ns = ...
 -- check. The formats and every rule that only reads them live in reservesFormat.lua.
 --
 -- Most of the client API used here has never been called by this addon on Forever. Each such call is
--- made only when the function exists, and each behaviour leaves a debug line (/run WowUtilsDB.debug = true)
--- so a failure in the first real raid can be read back from chat.
+-- made only when the function exists, and what was detected or done first goes to a small saved log
+-- (/wu sr log) as well as the debug print, so the first real raid leaves a trace without debug mode.
+--
+-- Raid messages come from anyone in the group, so nothing a message says is trusted on its own: the
+-- active list is followed only from the host, a list share is stored only from the host we follow,
+-- and the host itself never takes a list from the raid.
 
 if not ns.IsForever then return end -- soft reserves are a Forever feature
 
@@ -32,9 +36,42 @@ function private.store()
   return WowUtilsDB.localData.reserves
 end
 
+--#region log (R68)
+local logSize = 200
+---A line for the saved log, also printed in debug mode. Arguments are formatted like Debug.print.
+---@param str string
+function ns.reserves.Log(str, ...)
+  local count = select("#", ...)
+  local args = { ... }
+  for i = 1, count do
+    args[i] = tostring(args[i])
+  end
+  local ok, text = pcall(sformat, str, unpack(args, 1, count))
+  if not ok then text = str end
+  local localData = WowUtilsDB.localData
+  if not localData.softresLog then localData.softresLog = {} end
+  local log = localData.softresLog
+  tinsert(log, sformat("%s %s", date("%m-%d %H:%M:%S"), text))
+  while #log > logSize do
+    table.remove(log, 1)
+  end
+  ns.Debug.print("reserves: %s", text)
+end
+
+local onceLogged = {}
+---Logs the first time a behaviour runs, so the log shows it fired without filling up
+---@param key string
+---@param str string
+function ns.reserves.LogOnce(key, str, ...)
+  if onceLogged[key] then return end
+  onceLogged[key] = true
+  ns.reserves.Log(str, ...)
+end
+local log, logOnce = ns.reserves.Log, ns.reserves.LogOnce
+--#endregion
+
 --#region runtime detection
--- every lookup goes through here, so a missing function is logged once instead of erroring in a raid
-local missingLogged = {}
+---every client lookup goes through here, so a missing function is logged once instead of erroring in a raid
 ---@param path string dotted global path, "C_PartyInfo.GetLootMethod"
 ---@return function?
 function private.api(path)
@@ -43,23 +80,30 @@ function private.api(path)
     value = type(value) == "table" and value[part] or nil
   end
   if type(value) ~= "function" then
-    if not missingLogged[path] then
-      missingLogged[path] = true
-      ns.Debug.print("reserves: '%s' doesn't exist on this client", path)
-    end
+    logOnce("missing:" .. path, "'%s' doesn't exist on this client", path)
     return nil
   end
   return value
 end
 
-local onceLogged = {}
----debug line the first time a behaviour runs, so the log shows it fired without flooding chat
----@param key string
----@param str string
-function private.logOnce(key, str, ...)
-  if onceLogged[key] then return end
-  onceLogged[key] = true
-  ns.Debug.print("reserves: " .. str, ...)
+---@return boolean
+function private.inGroup()
+  local isInGroup = private.api("IsInGroup")
+  return isInGroup and isInGroup() and true or false
+end
+
+---@return boolean
+function private.inRaid()
+  local isInRaid = private.api("IsInRaid")
+  return isInRaid and isInRaid() and true or false
+end
+
+---@param a string
+---@param b string
+---@return boolean
+function private.unitIsUnit(a, b)
+  local isUnit = private.api("UnitIsUnit")
+  return isUnit and isUnit(a, b) and true or false
 end
 --#endregion
 
@@ -68,12 +112,12 @@ end
 ---@return string[]
 function private.groupUnits()
   local units = {}
-  if not IsInGroup() then
+  if not private.inGroup() then
     return { "player" }
   end
   local GetNumGroupMembers = private.api("GetNumGroupMembers")
   local count = GetNumGroupMembers and GetNumGroupMembers() or 0
-  if IsInRaid() then
+  if private.inRaid() then
     for i = 1, count do
       tinsert(units, "raid" .. i)
     end
@@ -117,47 +161,90 @@ function private.masterLooterUnit()
     or private.api("GetLootMethod")
   if not getLootMethod then return nil end
   local method, partyMaster, raidMaster = getLootMethod()
-  private.logOnce("lootMethod", "loot method reads '%s', party master '%s', raid master '%s'", method, partyMaster, raidMaster)
+  logOnce("lootMethod:" .. tostring(method), "loot method reads '%s', party master '%s', raid master '%s'", method, partyMaster, raidMaster)
   local masterEnum = Enum and Enum.LootMethod and (Enum.LootMethod.Masterlooter or Enum.LootMethod.MasterLooter)
   if method ~= "master" and (masterEnum == nil or method ~= masterEnum) then return nil end
-  if raidMaster and IsInRaid() then return "raid" .. raidMaster end
+  if raidMaster and private.inRaid() then return "raid" .. raidMaster end
   if partyMaster == 0 then return "player" end
   if partyMaster then return "party" .. partyMaster end
   return nil
 end
 
----@param unit string
----@return boolean
-function private.unitIsHost(unit)
-  local isLeader = private.api("UnitIsGroupLeader")
-  if isLeader and isLeader(unit) then return true end
-  local ml = private.masterLooterUnit()
-  return ml ~= nil and UnitIsUnit(unit, ml)
-end
-
----The host runs the list for the raid: the raid leader or the master looter (R50). Alone, we are our
----own host, so a list can be tried out without a group.
----@return boolean
-function ns.reserves.IsHost()
-  if not IsInGroup() then return true end
-  return private.unitIsHost("player")
-end
-
----@param name string sender as an addon message or whisper names them
+---The one host of the group: the master looter under master loot, else the leader (R50). Only the
+---host announces drops, answers "!sr" and shares the list, so a raid never hears it twice. Alone, we
+---are our own host, so a list can be tried out without a group.
 ---@return string? unit
-function private.unitForName(name)
+function private.hostUnit()
+  if not private.inGroup() then return "player" end
+  local ml = private.masterLooterUnit()
+  if ml then return ml end
+  local isLeader = private.api("UnitIsGroupLeader")
+  if not isLeader then return nil end
   for _, unit in ipairs(private.groupUnits()) do
-    if ns.helpers.IsSameCharacterName(private.unitFullName(unit), name) then
-      return unit
-    end
+    if isLeader(unit) then return unit end
   end
   return nil
 end
 
+---@return boolean
+function ns.reserves.IsHost()
+  local unit = private.hostUnit()
+  return unit ~= nil and (unit == "player" or private.unitIsUnit("player", unit))
+end
+
+---The group unit a sender name belongs to. How CHAT_MSG_ADDON and whispers spell a two part name on
+---Forever isn't known yet, so this goes from strict to lenient and logs which way it got there:
+---an exact name-surname match; a first name alone when exactly one member has it; else the client's
+---own reading of the name as a unit.
+---@param name string?
+---@return string? unit
+function private.resolveSender(name)
+  local slug = ns.helpers.NormalizeCharacterName(name)
+  if not slug then return nil end
+  local first, rest = slug:match("^([^%-]+)%-?(.*)$")
+  local exact, byFirstName = {}, {}
+  local units = private.groupUnits()
+  for _, unit in ipairs(units) do
+    local unitSlug = ns.helpers.NormalizeCharacterName(private.unitFullName(unit))
+    if unitSlug == slug then
+      tinsert(exact, unit)
+    elseif unitSlug and rest == "" and unitSlug:match("^[^%-]+") == first then
+      tinsert(byFirstName, unit)
+    end
+  end
+  local unit, path
+  if #exact == 1 then
+    unit, path = exact[1], "exact name"
+  elseif #exact == 0 and #byFirstName == 1 then
+    unit, path = byFirstName[1], "first name"
+  else
+    for _, candidate in ipairs(units) do
+      if private.unitIsUnit(name, candidate) then
+        unit, path = candidate, "client"
+        break
+      end
+    end
+  end
+  if unit then
+    logOnce("resolve:" .. path .. ":" .. slug, "'%s' resolved to %s by %s", name, unit, path)
+  else
+    logOnce("unresolved:" .. slug, "'%s' isn't a member of our group (or two members share the name)", name)
+  end
+  return unit
+end
+
+---@param name string
+---@return boolean
+function private.isHostSender(name)
+  local unit = private.resolveSender(name)
+  local host = private.hostUnit()
+  return unit ~= nil and host ~= nil and private.unitIsUnit(unit, host)
+end
+
 ---@return "RAID"|"PARTY"|nil
 function private.groupChatType()
-  if not IsInGroup() then return nil end
-  return IsInRaid() and "RAID" or "PARTY"
+  if not private.inGroup() then return nil end
+  return private.inRaid() and "RAID" or "PARTY"
 end
 --#endregion
 
@@ -194,7 +281,7 @@ end
 function ns.reserves.ImportFromData(data)
   local lists, problems = F.ReadDataReserves(data)
   for _, problem in ipairs(problems) do
-    ns.Debug.print("reserves: skipped a list from the data file, %s", problem)
+    log("skipped a list from the data file, %s", problem)
   end
   if not lists then
     ns.print("Update the WowUtils addon to read soft reserves from the WowUtils app.")
@@ -247,7 +334,7 @@ end
 local types = ns.enums.addonMessagesTypes
 
 function private.broadcastActive()
-  if not IsInGroup() then return end
+  if not private.inGroup() then return end
   ns.communication.SendGroupMessage(types.reservesActive, function()
     local list = ns.reserves.GetActiveList()
     if not list then return nil end
@@ -260,7 +347,7 @@ do
   ---The whole list to the raid, once per request burst: a reload of half the raid asks many times.
   ---@param code string
   function private.shareList(code)
-    if not IsInGroup() then return end
+    if not private.inGroup() then return end
     if GetTime() - (lastShared[code] or -60) < 30 then return end
     lastShared[code] = GetTime()
     ns.communication.SendGroupMessage(types.reservesListShare, function()
@@ -276,7 +363,7 @@ do
   function private.requestList(code)
     if GetTime() - (lastRequested[code] or -60) < 30 then return end
     lastRequested[code] = GetTime()
-    ns.Debug.print("reserves: asking the host for list '%s'", code)
+    log("asking the host for list '%s'", code)
     ns.communication.SendGroupMessage(types.reservesListRequest, code, { subKey = code })
   end
 end
@@ -285,16 +372,15 @@ end
 local handlers = {}
 
 handlers[types.reservesActive] = function(data, sender)
-  local code, fingerprint = strsplit("^", data, 2)
-  if not (code and code ~= "") then return end
-  -- anyone can send this message, only the leader or the master looter is followed
-  local unit = private.unitForName(sender)
-  if not unit then
-    ns.Debug.print("reserves: active list from '%s', who isn't in our group", sender)
+  local rawCode, fingerprint = strsplit("^", data, 2)
+  local code = F.CleanCode(rawCode)
+  if not code then return end
+  if ns.reserves.IsHost() then
+    log("ignored active list '%s' from '%s', we are the host", code, sender)
     return
   end
-  if not private.unitIsHost(unit) then
-    ns.Debug.print("reserves: active list from '%s', who isn't the leader or master looter", sender)
+  if not private.isHostSender(sender) then
+    log("ignored active list '%s' from '%s', who isn't the host", code, sender)
     return
   end
   local store = private.store()
@@ -303,36 +389,55 @@ handlers[types.reservesActive] = function(data, sender)
   if not list or (fingerprint and F.Fingerprint(list) ~= fingerprint) then
     private.requestList(code)
   end
-  ns.Debug.print("reserves: following list '%s' from '%s'", code, sender)
+  log("following list '%s' from '%s'", code, sender)
   if ns.gui and ns.gui.OnReservesChanged then ns.gui:OnReservesChanged() end
 end
 
 handlers[types.reservesListShare] = function(data, sender)
-  local list, err = F.DecodeListShare(data)
-  if not list then
-    ns.Debug.print("reserves: unreadable list from '%s': %s", sender, err)
+  local store = private.store()
+  local active = store.active
+  -- a share only fills in the list we follow, from the host we follow it from. the host never takes
+  -- one, it holds the list the raid is meant to see
+  if ns.reserves.IsHost() or not active or active.by == "self" then
+    log("ignored a list from '%s', we don't follow anyone's list", sender)
     return
   end
-  local store = private.store()
-  -- only lists the raid follows are stored, a share can't push arbitrary lists into everyone's addon
-  if store.active and store.active.code == list.code then
-    private.storeList(list, "share")
-    ns.Debug.print("reserves: received list '%s' from '%s' (%d reservers)", list.code, sender, #list.entries)
+  if ns.helpers.NormalizeCharacterName(sender) ~= ns.helpers.NormalizeCharacterName(active.by) or not private.isHostSender(sender) then
+    log("ignored a list from '%s', we follow '%s'", sender, active.by)
+    return
   end
+  local list, err = F.DecodeListShare(data)
+  if not list then
+    log("unreadable list from '%s': %s", sender, err)
+    return
+  end
+  if list.code ~= active.code then
+    log("ignored list '%s' from '%s', we follow '%s'", list.code, sender, active.code)
+    return
+  end
+  private.storeList(list, "share")
+  log("received list '%s' from '%s' (%d reservers)", list.code, sender, #list.entries)
 end
 
 handlers[types.reservesListRequest] = function(data, sender)
-  if not ns.reserves.IsHost() then return end
-  local code = ns.reserves.GetActiveCode()
-  if code ~= data then return end
-  ns.Debug.print("reserves: '%s' asked for list '%s'", sender, data)
+  local code = F.CleanCode(data)
+  if not code or not ns.reserves.IsHost() then return end
+  if ns.reserves.GetActiveCode() ~= code then return end
+  if not private.resolveSender(sender) then return end
+  log("'%s' asked for list '%s'", sender, code)
   private.shareList(code)
 end
 
-handlers[types.versionPing] = function(data, sender)
-  ns.communication.SendGroupMessage(types.versionPong, function()
-    return sformat("%s^%d^%s", ns.version.versionStr, F.protocolVersion, ns.me.name)
-  end, { jitter = true })
+do
+  local lastPong = -60
+  handlers[types.versionPing] = function(data, sender)
+    -- one answer per 30 seconds, however often someone asks
+    if GetTime() - lastPong < 30 then return end
+    lastPong = GetTime()
+    ns.communication.SendGroupMessage(types.versionPong, function()
+      return sformat("%s^%d^%s", ns.version.versionStr, F.protocolVersion, ns.me.name)
+    end, { jitter = true })
+  end
 end
 
 do
@@ -353,7 +458,7 @@ do
   ---Asks the group who runs the addon. 1.0.11 drops group messages, so it never answers and shows
   ---as "no addon or an old one" (R16, R49).
   function ns.reserves.StartVersionCheck()
-    if not IsInGroup() then
+    if not private.inGroup() then
       ns.print("Join a group to check who runs the addon.")
       return
     end
@@ -369,6 +474,7 @@ do
       for _, row in ipairs(rows) do
         if row.status ~= "ok" then tinsert(behind, row.name) end
       end
+      log("version check: %d of %d without a current addon", #behind, #rows)
       if #behind == 0 then
         ns.print("Everyone in the group runs a WowUtils addon with soft reserves.")
       else
@@ -387,7 +493,7 @@ end
 function ns.reserves.OnGroupMessage(msgType, data, channel, sender)
   local handler = handlers[msgType]
   if not handler then return end
-  private.logOnce("groupMessage" .. msgType, "first '%s' message arrived on %s from '%s'", msgType, channel, sender)
+  logOnce("groupMessage:" .. msgType, "first '%s' message arrived on %s from '%s'", msgType, channel, sender)
   handler(data, sender)
 end
 --#endregion
@@ -401,56 +507,90 @@ function private.itemText(itemId)
   return link or sformat("item %d", itemId)
 end
 
----Chat through ChatThrottleLib, so our lines queue behind the raid's other addons instead of
----getting us disconnected. Alone there is no raid chat, the lines are printed for us only.
----@param lines string[]
----@param chatType "RAID"|"PARTY"|"WHISPER"|nil
----@param target string?
-function private.sendChat(lines, chatType, target)
-  if not chatType then
-    for _, line in ipairs(lines) do
-      ns.print(line)
+do
+  ---lines held while chat is restricted (encounters), sent once the restriction lifts
+  local held = {}
+
+  ---Chat through ChatThrottleLib, so our lines queue behind the raid's other addons instead of
+  ---getting us disconnected. Alone there is no raid chat, the lines are printed for us only.
+  ---@param lines string[]
+  ---@param chatType "RAID"|"PARTY"|"WHISPER"|nil
+  ---@param target string?
+  function private.sendChat(lines, chatType, target)
+    if not chatType then
+      for _, line in ipairs(lines) do
+        ns.print(line)
+      end
+      return
     end
-    return
+    if ns.restrictedAddonMessages then -- same rule the addon message queue follows
+      logOnce("chatHeld", "chat is restricted, holding %s lines until it lifts", chatType)
+      tinsert(held, { lines = lines, chatType = chatType, target = target })
+      return
+    end
+    local ctl = _G.ChatThrottleLib
+    for _, line in ipairs(lines) do
+      logOnce("chat:" .. chatType, "first %s chat line sent%s", chatType, target and (" to '" .. target .. "'") or "")
+      ctl:SendChatMessage("NORMAL", "WowUtilsSR", line, chatType, nil, target)
+    end
   end
-  local ctl = _G.ChatThrottleLib
-  for _, line in ipairs(lines) do
-    private.logOnce("chat" .. chatType, "first %s chat line sent%s", chatType, target and (" to '" .. target .. "'") or "")
-    ctl:SendChatMessage("NORMAL", "WowUtilsSR", line, chatType, nil, target)
+
+  function ns.reserves.ChatRestrictionsLifted()
+    local waiting = held
+    held = {}
+    for _, entry in ipairs(waiting) do
+      private.sendChat(entry.lines, entry.chatType, entry.target)
+    end
   end
 end
 
----Called from the LOOT_READY loop in randomThings.lua with every item in the window.
----@param items {itemLink:string, sourceGuid:string?}[]
 do
   local announced = {} -- per session, a re-opened corpse fires LOOT_READY again
+  ---Called from the LOOT_READY loop in randomThings.lua with every item in the window.
+  ---@param items {itemLink:string, sourceGuid:string?}[]
   function ns.reserves.OnLootWindow(items)
     if not ns.reserves.IsHost() then return end
     local list = ns.reserves.GetActiveList()
     if not list then return end
     local fresh = {}
+    local inWindow = {} -- without a source guid there is nothing to remember a corpse by
     for _, item in ipairs(items) do
       local itemId = item.itemLink and tonumber(item.itemLink:match("item:(%d+)"))
-      local key = sformat("%s:%s", tostring(item.sourceGuid), tostring(itemId))
-      if itemId and not announced[key] then
-        announced[key] = true
-        tinsert(fresh, { itemId = itemId, itemLink = item.itemLink })
+      if itemId then
+        local seen = item.sourceGuid and announced or inWindow
+        local key = sformat("%s:%d", item.sourceGuid or "", itemId)
+        if not seen[key] then
+          seen[key] = true
+          tinsert(fresh, { itemId = itemId, itemLink = item.itemLink })
+        end
       end
     end
     local lines = F.BuildAnnounceLines(list, fresh)
     if #lines == 0 then return end
-    private.logOnce("announce", "announcing reserved drops (%d line(s))", #lines)
+    logOnce("announce", "announcing reserved drops (%d line(s))", #lines)
     private.sendChat(lines, private.groupChatType())
   end
 end
 
-ns.events.eventFrame:RegisterEvent("CHAT_MSG_WHISPER")
-function ns.events.CHAT_MSG_WHISPER(text, sender)
-  if type(text) ~= "string" or not text:lower():match("^%s*!sr%s*$") then return end
-  if issecretvalue and issecretvalue(sender) then return end
-  if not ns.reserves.IsHost() then return end
-  private.logOnce("whisper", "answering !sr from '%s'", sender)
-  private.sendChat(F.BuildSrReply(ns.reserves.GetActiveList(), sender, private.itemText), "WHISPER", sender)
+do
+  local lastAnswered = {} -- slug -> GetTime(), a whisper macro can't turn us into a spam relay
+  local cooldown = 10
+  ns.events.eventFrame:RegisterEvent("CHAT_MSG_WHISPER")
+  function ns.events.CHAT_MSG_WHISPER(text, sender)
+    if issecretvalue and (issecretvalue(text) or issecretvalue(sender)) then return end
+    if type(text) ~= "string" or not text:lower():match("^%s*!sr%s*$") then return end
+    local slug = ns.helpers.NormalizeCharacterName(sender)
+    if not slug then return end
+    -- strangers get nothing, only our own group. a whisper to ourselves is answered too, that's how
+    -- the reply is tried out alone
+    local isSelf = slug == ns.helpers.NormalizeCharacterName(ns.me.name)
+    if not isSelf and not (private.inGroup() and private.resolveSender(sender)) then return end
+    if not ns.reserves.IsHost() then return end
+    if GetTime() - (lastAnswered[slug] or -cooldown) < cooldown then return end
+    lastAnswered[slug] = GetTime()
+    logOnce("whisper", "answering !sr from '%s'", sender)
+    private.sendChat(F.BuildSrReply(ns.reserves.GetActiveList(), sender, private.itemText), "WHISPER", sender)
+  end
 end
 
 ---Posts the raid members who reserved nothing on the active list.
@@ -470,13 +610,15 @@ end
 --#endregion
 
 --#region tooltip
+---@param tooltip GameTooltip
+---@param itemId number?
 function private.addTooltipLines(tooltip, itemId)
   if not itemId then return end
   local list = ns.reserves.GetActiveList()
   if not list then return end
   local soft, hard = F.GetItemReserves(list, itemId)
   if #soft == 0 and #hard == 0 then return end
-  private.logOnce("tooltip", "tooltip shows reserves for item %s", itemId)
+  logOnce("tooltip", "tooltip shows reserves for item %s", itemId)
   tooltip:AddLine(sformat("Soft reserves (%s)", list.code), 0.22, 0.70, 0.44)
   ns.helpers.AddTooltipSeparator(tooltip)
   for _, reserver in ipairs(soft) do
@@ -499,8 +641,8 @@ if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum.Too
       private.addTooltipLines(tooltip, data and data.id)
     end
   end)
-  ns.Debug.print("reserves: item tooltips hooked through TooltipDataProcessor")
-elseif GameTooltip:HasScript("OnTooltipSetItem") then
+  log("item tooltips hooked through TooltipDataProcessor")
+elseif GameTooltip and GameTooltip:HasScript("OnTooltipSetItem") then
   local function onSetItem(tooltip)
     local _, link = tooltip:GetItem()
     private.addTooltipLines(tooltip, link and tonumber(link:match("item:(%d+)")))
@@ -508,9 +650,9 @@ elseif GameTooltip:HasScript("OnTooltipSetItem") then
   for _, tooltip in ipairs({ GameTooltip, ItemRefTooltip }) do
     tooltip:HookScript("OnTooltipSetItem", onSetItem)
   end
-  ns.Debug.print("reserves: item tooltips hooked through OnTooltipSetItem")
+  log("item tooltips hooked through OnTooltipSetItem")
 else
-  ns.Debug.print("reserves: no item tooltip hook on this client, tooltips won't show reserves")
+  log("no item tooltip hook on this client, tooltips won't show reserves")
 end
 --#endregion
 
@@ -520,14 +662,14 @@ do
   local lastBroadcast = 0
   local pendingTimer
   function private.groupChanged()
-    if not (IsInGroup() and ns.reserves.IsHost() and ns.reserves.GetActiveList()) then return end
+    if not (private.inGroup() and ns.reserves.IsHost() and ns.reserves.GetActiveList()) then return end
     if pendingTimer then return end
     -- roster updates come in bursts while a raid forms, answer the burst once
     local wait = math.max(5, 30 - (GetTime() - lastBroadcast))
     pendingTimer = C_Timer.NewTimer(wait, function()
       pendingTimer = nil
       lastBroadcast = GetTime()
-      if IsInGroup() and ns.reserves.IsHost() then
+      if private.inGroup() and ns.reserves.IsHost() then
         private.broadcastActive()
       end
     end)
@@ -545,7 +687,7 @@ ns.DealAfterLoadingScreen("reservesStart", function()
   -- a reload mid raid: the host tells the raid again, a raider asks for a list it is missing
   local store = private.store()
   F.PruneLists(store.lists, GetServerTime())
-  if not IsInGroup() then return end
+  if not private.inGroup() then return end
   if ns.reserves.IsHost() then
     private.groupChanged()
   elseif store.active and store.active.by ~= "self" then
@@ -560,19 +702,28 @@ end)
 ---"/wu sr ..." commands, the rest of /wu opens the window
 ---@param args string everything after "sr"
 function ns.reserves.SlashCommand(args)
-  args = (args or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
-  if args == "missing" then
+  args = (args or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  local command, rest = args:match("^(%S*)%s*(.-)$")
+  command = command:lower()
+  if command == "missing" then
     ns.reserves.PostMissing()
-  elseif args == "versions" then
+  elseif command == "versions" then
     ns.reserves.StartVersionCheck()
-  elseif args == "share" then
+  elseif command == "share" then
     local code = ns.reserves.GetActiveCode()
     if code and ns.reserves.IsHost() then
       private.broadcastActive()
       private.shareList(code)
     else
-      ns.print("Only the raid leader or master looter shares the active list.")
+      ns.print("Only the master looter, or the leader without master loot, shares the active list.")
     end
+  elseif command == "test" then
+    -- the "!sr" answer for a name (default: us), printed instead of whispered
+    local name = rest ~= "" and rest or ns.me.name
+    private.sendChat(F.BuildSrReply(ns.reserves.GetActiveList(), name, private.itemText), nil)
+  elseif command == "log" then
+    local lines = WowUtilsDB.localData.softresLog or {}
+    ns.gui:ShowDetail("Soft reserve log", #lines > 0 and tconcat(lines, "\n") or "Nothing logged yet.")
   else
     ns.gui:ShowReserves()
   end

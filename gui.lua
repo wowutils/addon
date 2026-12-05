@@ -1576,6 +1576,24 @@ function GUI:CreateReservesPanel(parent)
     scroll:UpdateScrollChildRect()
   end
 
+  -- uncached items show as "item 17078" until the client has them, redraw once they come in. only
+  -- while the tab is shown, and once per burst: a list asks for many items at the same time
+  local itemWatcher = CreateFrame("Frame", nil, parent)
+  local refreshQueued = false
+  local watching = pcall(itemWatcher.RegisterEvent, itemWatcher, "GET_ITEM_INFO_RECEIVED")
+  if watching then
+    itemWatcher:SetScript("OnEvent", function()
+      if refreshQueued or not parent:IsVisible() then return end
+      refreshQueued = true
+      C_Timer.After(0.3, function()
+        refreshQueued = false
+        if parent:IsVisible() then Refresh() end
+      end)
+    end)
+  else
+    ns.reserves.LogOnce("noItemInfoEvent", "GET_ITEM_INFO_RECEIVED doesn't exist, item names fill in on Refresh")
+  end
+
   return Refresh
 end
 

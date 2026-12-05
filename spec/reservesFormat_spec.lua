@@ -267,3 +267,22 @@ describe("award store prune (F4)", function()
     assert.is_table(awards.today)
   end)
 end)
+
+describe("json and size limits", function()
+  it("turns half a surrogate pair into the replacement character", function()
+    local ns = newAddon()
+    local decode = ns.reservesFormat.DecodeJson
+    assert.equals("a\239\191\189b", decode('"a\\ud83db"'))
+    assert.equals("\239\191\189", decode('"\\udc00"'))
+    assert.equals("\240\159\152\128", decode('"\\ud83d\\ude00"'))
+  end)
+
+  it("keeps at most the raid sized number of entries", function()
+    local ns = newAddon()
+    local entries = {}
+    for i = 1, 500 do entries[i] = { name = "Raider" .. i, items = { { itemId = i } } } end
+    local list = ns.reservesFormat.ParseList({ code = "BIG", entries = entries })
+    assert.equals(ns.reservesFormat.maxEntries, #list.entries)
+    assert.is_nil((ns.reservesFormat.DecodeListShare(string.rep(" ", ns.reservesFormat.maxListBytes + 1) .. "{}")))
+  end)
+end)
