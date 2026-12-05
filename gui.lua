@@ -1521,7 +1521,7 @@ function GUI:CreateReservesPanel(parent)
   local resultsButton = CreateButton(parent, "Results", 64, 22)
   resultsButton:SetPoint("RIGHT", shareButton, "LEFT", -6, 0)
   resultsButton:SetScript("OnClick", function()
-    ns.reserves.rolls.ShowResults(ns.reserves.GetActiveCode())
+    ns.reserves.rolls.ShowResults()
   end)
 
   local rollsButton = CreateButton(parent, "Rolls", 52, 22)
@@ -1809,8 +1809,10 @@ function GUI:CreateRollWindow()
     local session = rolls.GetSession()
     local sorted = session and ns.reservesFormat.SortedRolls(session) or {}
     local open = session and GetTime() <= session.endsAt
+    local canGive = ns.reserves.rolls.CanGive()
     if session then
-      rollHeader:SetText(sformat("%s  %s", session.itemLink, open and sformat("%ds left", math.ceil(session.endsAt - GetTime())) or "closed"))
+      local state = open and sformat("%ds left", math.ceil(session.endsAt - GetTime())) or canGive and "closed" or "closing"
+      rollHeader:SetText(sformat("%s  %s", session.itemLink, state))
     else
       rollHeader:SetText("No roll yet")
     end
@@ -1822,7 +1824,8 @@ function GUI:CreateRollWindow()
         local given = session.awarded[roll.slug]
         row.name:SetText(given and sformat("%s (given)", roll.name) or roll.name)
         row.roll:SetText(sformat("|c%s%s|r", ROLL_TYPE_COLORS[roll.rollType] or "ffffffff", ns.reservesFormat.RollText(roll)))
-        row.give:SetEnabled(not given)
+        -- the order is final only once the roll closed, picks in flight get their grace first
+        row.give:SetEnabled(canGive and not given)
       end
     end
     endButton:SetEnabled(open and true or false)
@@ -1835,7 +1838,7 @@ function GUI:CreateRollWindow()
     if elapsed < 0.25 then return end
     elapsed = 0
     local session = ns.reserves.rolls.GetSession()
-    if session and GetTime() <= session.endsAt + 1 then Refresh() end
+    if session and GetTime() <= session.endsAt + ns.reservesFormat.rollChoiceGrace + 1 then Refresh() end
   end)
   frame:SetScript("OnShow", Refresh)
 

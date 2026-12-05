@@ -94,8 +94,14 @@ local function useList(ns)
   WowUtilsDB.localData.reserves.active = { code = "K7Q2MX", at = GetServerTime(), by = "self" }
 end
 
+local function copy(t)
+  local out = {}
+  for k, v in pairs(t) do out[k] = v end
+  return out
+end
+
 local function hostInRaid(extra)
-  local opts = { inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" }
+  local opts = { inGroup = true, inRaid = true, units = copy(raidUnits), leader = "raid1" }
   for k, v in pairs(extra or {}) do opts[k] = v end
   local ns = newAddon(opts)
   useList(ns)
@@ -112,6 +118,19 @@ local function order(ns)
     table.insert(out, string.format("%s %s %d+%d", r.name, r.rollType, r.roll, r.bonus))
   end
   return out
+end
+
+local function runTimers()
+  local timers = WowStub.timers
+  WowStub.timers = {}
+  for _, timer in ipairs(timers) do timer.fn() end
+end
+
+---lets the open roll's window and the pick grace pass, then fires its close
+local function closeRoll(ns)
+  local session = ns.reserves.rolls.GetSession()
+  WowStub.time = math.max(WowStub.time, session.endsAt + ns.reservesFormat.rollChoiceGrace + 0.1)
+  runTimers()
 end
 
 local function logText()
@@ -145,33 +164,42 @@ describe("roll lines (RANDOM_ROLL_RESULT)", function()
     roll(ns, "Tamsin Vale rolls 70 (1-100)")
     assert.same({ "Tamsin Vale SR 70+20" }, order(ns))
   end)
+
+  it("refuses a first name alone that two members share", function()
+    local ns = hostInRaid()
+    WowStub.units.raid6 = { "Tamsin", "Rook" }
+    ns.reserves.rolls.StartRoll(drapeLink, 20)
+    roll(ns, "Tamsin rolls 70 (1-100)")
+    assert.same({}, order(ns))
+    assert.matches("'Tamsin' doesn't name exactly one member of our group, refused", logText(), 1, true)
+  end)
 end)
 
 describe("roll order", function()
   it("puts SR first with its bonus, then MS, then OS", function()
     local ns = hostInRaid()
     ns.reserves.rolls.StartRoll(drapeLink, 20)
-    roll(ns, "Ola Nordmann rolls 100 (1-100)")
-    ns.reserves.OnGroupMessage("Z", ns.reserves.rolls.GetSession().id .. "^OS", "RAID", "Ola Nordmann")
-    roll(ns, "Rowzy Forsen rolls 99 (1-100)")
+    roll(ns, "Ola Nordmann rolls 99 (1-99)")
+    roll(ns, "Rowzy Forsen rolls 98 (1-100)")
     roll(ns, "Bob Smith rolls 85 (1-100)")
     roll(ns, "Tamsin Vale rolls 70 (1-100)")
     assert.same({
       "Tamsin Vale SR 70+20", -- 90 with SR+ beats Bob's 85
       "Bob Smith SR 85+0",
-      "Rowzy Forsen MS 99+0",
-      "Ola Nordmann OS 100+0",
+      "Rowzy Forsen MS 98+0",
+      "Ola Nordmann OS 99+0",
     }, order(ns))
   end)
 end)
 
-describe("plain /roll and the host's flip (R49)", function()
-  it("counts a plain roll as SR for a reserver and MS for anyone else", function()
+describe("roll types (R49, R78) and the host's flip", function()
+  it("counts 1-100 as SR for a reserver and MS for anyone else, 1-99 as OS for anyone", function()
     local ns = hostInRaid()
     ns.reserves.rolls.StartRoll(drapeLink, 20)
     roll(ns, "Tamsin Vale rolls 50 (1-100)")
     roll(ns, "Rowzy Forsen rolls 60 (1-100)")
-    assert.same({ "Tamsin Vale SR 50+20", "Rowzy Forsen MS 60+0" }, order(ns))
+    roll(ns, "Bob Smith rolls 90 (1-99)")
+    assert.same({ "Tamsin Vale SR 50+20", "Rowzy Forsen MS 60+0", "Bob Smith OS 90+0" }, order(ns))
   end)
 
   it("lets the host flip SR to MS, which drops the bonus, and round to OS and back", function()
@@ -205,14 +233,52 @@ describe("plain /roll and the host's flip (R49)", function()
     assert.same({ "Rowzy Forsen MS 60+0" }, order(ns))
   end)
 
-  it("takes only a raider's first pick, so OS can't turn into MS after the roll", function()
+  it("takes a reserver's MS pick, only the first one, even when it lands after the roll", function()
     local ns = hostInRaid()
     ns.reserves.rolls.StartRoll(drapeLink, 20)
     local id = ns.reserves.rolls.GetSession().id
-    ns.reserves.OnGroupMessage("Z", id .. "^OS", "RAID", "Rowzy Forsen")
-    roll(ns, "Rowzy Forsen rolls 99 (1-100)")
-    ns.reserves.OnGroupMessage("Z", id .. "^MS", "RAID", "Rowzy Forsen")
-    assert.same({ "Rowzy Forsen OS 99+0" }, order(ns))
+    roll(ns, "Tamsin Vale rolls 99 (1-100)")
+    ns.reserves.OnGroupMessage("Z", id .. "^MS", "RAID", "Tamsin Vale")
+    ns.reserves.OnGroupMessage("Z", id .. "^SR", "RAID", "Tamsin Vale")
+    assert.same({ "Tamsin Vale MS 99+0" }, order(ns))
+  end)
+
+  it("takes a pick up to the grace after the window, not later", function()
+    local ns = hostInRaid()
+    ns.reserves.rolls.StartRoll(drapeLink, 20)
+    local id = ns.reserves.rolls.GetSession().id
+    roll(ns, "Tamsin Vale rolls 99 (1-100)")
+    roll(ns, "Bob Smith rolls 50 (1-100)")
+    WowStub.time = WowStub.time + 20 + ns.reservesFormat.rollChoiceGrace - 1
+    ns.reserves.OnGroupMessage("Z", id .. "^MS", "RAID", "Tamsin Vale")
+    WowStub.time = WowStub.time + 2
+    ns.reserves.OnGroupMessage("Z", id .. "^MS", "RAID", "Bob Smith")
+    assert.same({ "Bob Smith SR 50+0", "Tamsin Vale MS 99+0" }, order(ns))
+  end)
+
+  it("refuses a pick under a first name two members share", function()
+    local ns = hostInRaid()
+    WowStub.units.raid6 = { "Tamsin", "Rook" }
+    ns.reserves.rolls.StartRoll(drapeLink, 20)
+    roll(ns, "Tamsin Vale rolls 99 (1-100)")
+    ns.reserves.OnGroupMessage("Z", ns.reserves.rolls.GetSession().id .. "^MS", "RAID", "Tamsin")
+    assert.same({ "Tamsin Vale SR 99+20" }, order(ns))
+  end)
+
+  it("counts a first name alone on the list only when one member has that first name", function()
+    local ns = hostInRaid()
+    WowUtilsDB.localData.reserves.lists.K7Q2MX.entries[1].name = "Tamsin"
+    ns.reserves.rolls.StartRoll(drapeLink, 20)
+    roll(ns, "Tamsin Vale rolls 50 (1-100)")
+    assert.same({ "Tamsin Vale SR 50+20" }, order(ns))
+
+    local shared = hostInRaid()
+    WowStub.units.raid6 = { "Tamsin", "Rook" }
+    WowUtilsDB.localData.reserves.lists.K7Q2MX.entries[1].name = "Tamsin"
+    shared.reserves.rolls.StartRoll(drapeLink, 20)
+    roll(shared, "Tamsin Rook rolls 50 (1-100)")
+    roll(shared, "Tamsin Vale rolls 40 (1-100)")
+    assert.same({ "Tamsin Rook MS 50+0", "Tamsin Vale MS 40+0" }, order(shared))
   end)
 end)
 
@@ -241,8 +307,8 @@ describe("rolls that don't count", function()
     assert.same({}, order(ns))
   end)
 
-  it("leaves a raider's roll line to the host", function()
-    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
+  it("leaves rolls to the host", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = copy(raidUnits), leader = "raid2" })
     useList(ns)
     local ok, message = ns.reserves.rolls.StartRoll(drapeLink, 20)
     assert.is_false(ok)
@@ -251,35 +317,94 @@ describe("rolls that don't count", function()
   end)
 end)
 
+describe("a roll's life", function()
+  it("opens one roll at a time", function()
+    local ns = hostInRaid()
+    assert.is_true(ns.reserves.rolls.StartRoll(drapeLink, 20))
+    local ok, message = ns.reserves.rolls.StartRoll(headLink, 20)
+    assert.is_false(ok)
+    assert.equals("End the roll for " .. drapeLink .. " first.", message)
+    closeRoll(ns)
+    assert.is_true(ns.reserves.rolls.StartRoll(headLink, 20))
+  end)
+
+  it("gives only once the roll closed and the pick grace passed", function()
+    local ns = hostInRaid()
+    ns.reserves.rolls.StartRoll(drapeLink, 20)
+    roll(ns, "Tamsin Vale rolls 87 (1-100)")
+    WowStub.time = WowStub.time + 21
+    assert.is_nil(ns.reserves.rolls.AwardRoll("tamsin-vale"))
+    assert.is_false(ns.reserves.rolls.CanGive())
+    closeRoll(ns)
+    assert.is_true(ns.reserves.rolls.CanGive())
+    assert.is_table(ns.reserves.rolls.AwardRoll("tamsin-vale"))
+  end)
+
+  it("closes once when the host ends the roll early", function()
+    local ns = hostInRaid()
+    ns.reserves.rolls.StartRoll(drapeLink, 20)
+    roll(ns, "Tamsin Vale rolls 87 (1-100)")
+    ns.reserves.rolls.EndRoll()
+    WowStub.time = WowStub.time + 1
+    roll(ns, "Bob Smith rolls 99 (1-100)") -- after the end
+    WowStub.time = WowStub.time + 30
+    runTimers() -- the end's close and the original one
+    local closed = 0
+    for _, line in ipairs(ns.chat) do
+      if line.text:match("^Rolls closed") then closed = closed + 1 end
+    end
+    assert.equals(1, closed)
+    assert.same({ "Tamsin Vale SR 87+20" }, order(ns))
+  end)
+end)
+
 describe("the raider's buttons", function()
   local function offer(ns, sender)
     ns.reserves.OnGroupMessage("Y", "1765313000-1^17078^20^" .. drapeLink, "RAID", sender or "Me Self")
   end
 
-  it("offers SR only to a raider who reserved the item, and rolls 1-100 with the pick", function()
-    local reserver = newAddon({ inGroup = true, inRaid = true, units = { player = { "Tamsin", "Vale" }, raid1 = { "Me", "Self" }, raid2 = { "Tamsin", "Vale" } }, leader = "raid1" })
-    reserver.me.name = "Tamsin Vale"
-    useList(reserver)
-    WowUtilsDB.localData.reserves.active.by = "Me Self"
+  local function raider(first, last)
+    local ns = newAddon({ inGroup = true, inRaid = true, units = { player = { first, last }, raid1 = { "Me", "Self" }, raid2 = { first, last }, raid3 = { "Tamsin", "Vale" } }, leader = "raid1" })
+    ns.me.name = first .. " " .. last
+    useList(ns)
+    return ns
+  end
+
+  it("offers SR only to a raider who reserved the item, and rolls 1-100 for it without a message", function()
+    local reserver = raider("Bob", "Smith")
     offer(reserver)
     assert.is_true(reserver.raiderRollShown)
     assert.is_true(reserver.reserves.rolls.GetOffered().reserved)
     assert.is_true(reserver.reserves.rolls.Pick("SR"))
     assert.same({ { 1, 100 } }, reserver.randomRolls)
-    assert.same({ msgType = "Z", payload = "1765313000-1^SR" }, reserver.sent[1])
+    assert.same({}, reserver.sent)
     assert.is_false(reserver.reserves.rolls.Pick("MS")) -- one roll per offer
 
-    local other = newAddon({ inGroup = true, inRaid = true, units = { player = { "Rowzy", "Forsen" }, raid1 = { "Me", "Self" }, raid2 = { "Rowzy", "Forsen" } }, leader = "raid1" })
-    other.me.name = "Rowzy Forsen"
-    useList(other)
+    local other = raider("Rowzy", "Forsen")
     offer(other)
     assert.is_false(other.reserves.rolls.GetOffered().reserved)
     assert.is_false(other.reserves.rolls.Pick("SR"))
     assert.same({}, other.randomRolls)
   end)
 
+  it("tells the host when a reserver rolls MS", function()
+    local ns = raider("Bob", "Smith")
+    offer(ns)
+    assert.is_true(ns.reserves.rolls.Pick("MS"))
+    assert.same({ { 1, 100 } }, ns.randomRolls)
+    assert.same({ { msgType = "Z", payload = "1765313000-1^MS" } }, ns.sent)
+  end)
+
+  it("rolls 1-99 for OS, which the server's line says by itself (R78)", function()
+    local ns = raider("Rowzy", "Forsen")
+    offer(ns)
+    assert.is_true(ns.reserves.rolls.Pick("OS"))
+    assert.same({ { 1, 99 } }, ns.randomRolls)
+    assert.same({}, ns.sent)
+  end)
+
   it("ignores a roll offered by someone who isn't the host", function()
-    local ns = newAddon({ inGroup = true, inRaid = true, units = { player = { "Rowzy", "Forsen" }, raid1 = { "Me", "Self" }, raid2 = { "Rowzy", "Forsen" }, raid3 = { "Tamsin", "Vale" } }, leader = "raid1" })
+    local ns = raider("Rowzy", "Forsen")
     offer(ns, "Tamsin Vale")
     assert.is_nil(ns.reserves.rolls.GetOffered())
   end)
@@ -287,8 +412,8 @@ describe("the raider's buttons", function()
   it("says to type /roll on a client without RandomRoll", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = { player = { "Rowzy", "Forsen" }, raid1 = { "Me", "Self" }, raid2 = { "Rowzy", "Forsen" } }, leader = "raid1", noRandomRoll = true })
     offer(ns)
-    assert.is_false(ns.reserves.rolls.Pick("MS"))
-    assert.same({ "Type /roll, this client has no roll button." }, WowStub.printed)
+    assert.is_false(ns.reserves.rolls.Pick("OS"))
+    assert.same({ "Type /roll 99, this client has no roll button." }, WowStub.printed)
     assert.matches("'RandomRoll' doesn't exist on this client", logText(), 1, true)
   end)
 end)
@@ -299,6 +424,7 @@ describe("awards (F4)", function()
     ns.reserves.rolls.StartRoll(drapeLink, 20)
     roll(ns, "Tamsin Vale rolls 87 (1-100)")
     roll(ns, "Rowzy Forsen rolls 60 (1-100)")
+    closeRoll(ns)
     local award = assert(ns.reserves.rolls.AwardRoll("tamsin-vale"))
     local id = "Player-6000-0A1B2C3D:1765313000:17078:1"
     assert.same({
@@ -331,47 +457,157 @@ describe("awards (F4)", function()
     assert.equals("Rowzy Forsen", award.winner)
     local ok, message = ns.reserves.rolls.AwardFree("Random Stranger", headLink)
     assert.is_false(ok)
-    assert.equals("Random Stranger isn't in the group.", message)
+    assert.equals("Random Stranger isn't exactly one member of the group.", message)
   end)
+end)
 
-  it("gives the item from the loot window under master loot", function()
-    local ns = hostInRaid({ masterLooterRaidIndex = 1, candidates = { "Me", "Rowzy", "Tamsin" }, lootSlots = { [2] = drapeLink } })
-    ns.reserves.OnLootWindow({ { itemLink = headLink, slot = 1, quality = 4 }, { itemLink = drapeLink, slot = 2, quality = 4 } })
-    assert.is_true(ns.rollWindowShown)
+describe("master loot give", function()
+  local function masterLooter(candidates, extraUnits)
+    local ns = hostInRaid({ masterLooterRaidIndex = 1, candidates = candidates, lootSlots = { [2] = drapeLink, [3] = drapeLink } })
+    for unit, name in pairs(extraUnits or {}) do WowStub.units[unit] = name end
+    ns.reserves.OnLootWindow({
+      { itemLink = headLink, slot = 1, quality = 4, sourceGuid = "Creature-1" },
+      { itemLink = drapeLink, slot = 2, quality = 4, sourceGuid = "Creature-1" },
+      { itemLink = drapeLink, slot = 3, quality = 4, sourceGuid = "Creature-1" },
+    })
+    return ns
+  end
+
+  it("gives the item from the loot window to the winner's candidate", function()
+    local ns = masterLooter({ "Me", "Rowzy", "Tamsin" })
     ns.reserves.rolls.StartRoll(drapeLink, 20)
     roll(ns, "Tamsin Vale rolls 87 (1-100)")
+    closeRoll(ns)
     ns.reserves.rolls.AwardRoll("tamsin-vale")
     assert.same({ { 2, 3 } }, ns.given)
   end)
 
+  it("gives a second copy from the next slot, never the one already given", function()
+    local ns = masterLooter({ "Me", "Rowzy", "Tamsin" })
+    ns.reserves.rolls.AwardFree("Tamsin Vale", drapeLink)
+    ns.reserves.rolls.AwardFree("Rowzy Forsen", drapeLink) -- slot 2 still reads full right after the give
+    assert.same({ { 2, 3 }, { 3, 2 } }, ns.given)
+  end)
+
+  it("forgets given slots when the loot closes", function()
+    local ns = masterLooter({ "Me", "Rowzy", "Tamsin" })
+    ns.reserves.rolls.AwardFree("Tamsin Vale", drapeLink)
+    assert.same({ [2] = true }, ns.reserves.rolls.GetGivenSlots())
+    ns.events.LOOT_CLOSED()
+    assert.same({}, ns.reserves.rolls.GetGivenSlots())
+    assert.same({}, ns.reserves.rolls.GetLootItems())
+  end)
+
+  it("refuses when the winner isn't a candidate and another Tamsin is", function()
+    local ns = masterLooter({ "Me", "Rowzy", "Tamsin Rook" }, { raid6 = { "Tamsin", "Rook" } })
+    ns.reserves.rolls.AwardFree("Tamsin Vale", drapeLink)
+    assert.same({}, ns.given)
+    assert.matches("Couldn't tell which candidate is Tamsin Vale", WowStub.printed[#WowStub.printed], 1, true)
+  end)
+
+  it("refuses a first name alone when two members have it, whatever the client guesses", function()
+    local ns = masterLooter({ "Me", "Rowzy", "Tamsin" }, { raid6 = { "Tamsin", "Rook" } })
+    WowStub.aliases.Tamsin = "raid3" -- the client's own reading would pick Tamsin Vale
+    ns.reserves.rolls.AwardFree("Tamsin Vale", drapeLink)
+    assert.same({}, ns.given)
+  end)
+
   it("only records the award when the client has no master loot give", function()
-    local ns = hostInRaid({ masterLooterRaidIndex = 1, lootSlots = { [2] = drapeLink } })
-    ns.reserves.OnLootWindow({ { itemLink = drapeLink, slot = 2, quality = 4 } })
+    local ns = masterLooter(nil)
     assert.is_true(ns.reserves.rolls.AwardFree("Tamsin Vale", drapeLink))
     assert.same({}, ns.given)
     assert.matches("'GetMasterLootCandidate' doesn't exist on this client", logText(), 1, true)
   end)
 end)
 
-describe("award broadcast (R5)", function()
+describe("the roll window coming up", function()
+  local epic = { { itemLink = drapeLink, slot = 1, quality = 4, sourceGuid = "Creature-1" } }
+
+  it("comes up once per corpse for the host with a list", function()
+    local ns = hostInRaid()
+    ns.reserves.OnLootWindow(epic)
+    assert.is_true(ns.rollWindowShown)
+    ns.rollWindowShown = nil
+    ns.reserves.OnLootWindow(epic)
+    assert.is_nil(ns.rollWindowShown)
+  end)
+
+  it("stays down without a list or master loot", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = copy(raidUnits), leader = "raid1" })
+    ns.reserves.OnLootWindow(epic)
+    assert.is_nil(ns.rollWindowShown)
+    local ml = newAddon({ inGroup = true, inRaid = true, units = copy(raidUnits), leader = "raid1", masterLooterRaidIndex = 1 })
+    ml.reserves.OnLootWindow(epic)
+    assert.is_true(ml.rollWindowShown)
+  end)
+end)
+
+describe("award broadcast (R5, R77)", function()
+  local DAY = 24 * 60 * 60
   local function payload(ns, overrides)
     local award = {
       id = "Player-6000-0B0B0B0B:1765313000:17078:1", listCode = "K7Q2MX", itemId = 17078, itemLink = drapeLink,
       winner = "Tamsin Vale", rollType = "SR", roll = 87, at = NOW,
     }
     for k, v in pairs(overrides or {}) do award[k] = v end
+    if overrides and overrides.at and not overrides.id then
+      award.id = string.format("Player-6000-0B0B0B0B:%d:17078:1", overrides.at)
+    end
     return ns.reservesFormat.EncodeJson(award)
   end
 
-  it("stores a guildmate's award by id once, a repeat changes nothing", function()
+  it("stores a guildmate's award by id once with who sent it, a repeat changes nothing", function()
     local ns = newAddon()
     ns.reserves.OnGuildAward(payload(ns), "Rowzy Forsen", "6000-0B0B0B0B")
     ns.reserves.OnGuildAward(payload(ns, { winner = "Rowzy Forsen" }), "Rowzy Forsen", "6000-0B0B0B0B")
     local stored = {}
-    for id, award in pairs(WowUtilsDB.localData.awards) do stored[id] = award.winner end
-    assert.same({ ["Player-6000-0B0B0B0B:1765313000:17078:1"] = "Tamsin Vale" }, stored)
+    for id, award in pairs(WowUtilsDB.localData.awards) do stored[id] = award.winner .. " from " .. award.heardFrom end
+    assert.same({ ["Player-6000-0B0B0B0B:1765313000:17078:1"] = "Tamsin Vale from rowzy-forsen" }, stored)
     local _, count = logText():gsub("stored award", "")
     assert.equals(1, count)
+  end)
+
+  it("refuses awards from more than 30 days ago or more than an hour ahead", function()
+    local ns = newAddon()
+    ns.reserves.OnGuildAward(payload(ns, { at = NOW - 31 * DAY }), "Rowzy Forsen", "6000-0B0B0B0B")
+    ns.reserves.OnGuildAward(payload(ns, { at = NOW + 2 * 3600 }), "Rowzy Forsen", "6000-0B0B0B0B")
+    assert.same({}, WowUtilsDB.localData.awards)
+    ns.reserves.OnGuildAward(payload(ns, { at = NOW - 29 * DAY }), "Rowzy Forsen", "6000-0B0B0B0B")
+    ns.reserves.OnGuildAward(payload(ns, { at = NOW + 1800 }), "Rowzy Forsen", "6000-0B0B0B0B")
+    local count = 0
+    for _ in pairs(WowUtilsDB.localData.awards) do count = count + 1 end
+    assert.equals(2, count)
+  end)
+
+  it("makes room by dropping a loot master's oldest award past their cap", function()
+    local ns = newAddon()
+    ns.reservesFormat.maxHeardPerLootMaster = 2
+    for i = 3, 1, -1 do -- oldest first, as they were handed out
+      ns.reserves.OnGuildAward(payload(ns, { at = NOW - i * 60 }), "Rowzy Forsen", "6000-0B0B0B0B")
+    end
+    assert.is_nil(WowUtilsDB.localData.awards[string.format("Player-6000-0B0B0B0B:%d:17078:1", NOW - 180)])
+    assert.is_table(WowUtilsDB.localData.awards[string.format("Player-6000-0B0B0B0B:%d:17078:1", NOW - 60)])
+    assert.is_table(WowUtilsDB.localData.awards[string.format("Player-6000-0B0B0B0B:%d:17078:1", NOW - 120)])
+  end)
+
+  it("makes room in a full log by dropping the oldest heard award, never one of ours", function()
+    local ns = newAddon()
+    local F = ns.reservesFormat
+    F.maxAwards = 3
+    local awards = WowUtilsDB.localData.awards
+    awards.own = { id = "own", at = NOW - 20 * DAY } -- older than anything heard, and ours
+    ns.reserves.OnGuildAward(payload(ns, { at = NOW - 60 }), "Rowzy Forsen", "6000-0B0B0B0B")
+    ns.reserves.OnGuildAward(payload(ns, { at = NOW - 120 }), "Rowzy Forsen", "6000-0B0B0B0B")
+    ns.reserves.OnGuildAward(payload(ns, { at = NOW - 30 }), "Rowzy Forsen", "6000-0B0B0B0B")
+    assert.is_table(awards.own)
+    assert.is_nil(awards[string.format("Player-6000-0B0B0B0B:%d:17078:1", NOW - 120)])
+    assert.is_table(awards[string.format("Player-6000-0B0B0B0B:%d:17078:1", NOW - 30)])
+
+    -- a log full of our own awards takes nothing heard
+    F.maxAwards = 1
+    for id in pairs(awards) do if id ~= "own" then awards[id] = nil end end
+    ns.reserves.OnGuildAward(payload(ns), "Rowzy Forsen", "6000-0B0B0B0B")
+    assert.same({ "own" }, (function() local ids = {} for id in pairs(awards) do table.insert(ids, id) end return ids end)())
   end)
 
   it("ignores an award whose id names another loot master than the sender", function()
@@ -380,11 +616,12 @@ describe("award broadcast (R5)", function()
     assert.same({}, WowUtilsDB.localData.awards)
   end)
 
-  it("ignores an award whose loot master the client knows by another name", function()
+  it("ignores an award whose loot master the client knows by another name, and logs both spellings", function()
     local ns = newAddon()
     _G.GetPlayerInfoByGUID = function() return "Warrior", "WARRIOR", "Human", "Human", 2, "Tamsin", "" end
     ns.reserves.OnGuildAward(payload(ns), "Rowzy Forsen", "6000-0B0B0B0B")
     assert.same({}, WowUtilsDB.localData.awards)
+    assert.matches("the client names Player-6000-0B0B0B0B 'Tamsin' but the sender is 'Rowzy Forsen'", logText(), 1, true)
   end)
 
   it("ignores awards that don't read as F4", function()
@@ -393,7 +630,7 @@ describe("award broadcast (R5)", function()
       { rollType = "NEED" },
       { roll = 101 },
       { rollType = "FREE" }, -- a free award carries no roll
-      { at = NOW + 1 }, -- the id's time
+      { at = NOW + 1, id = "Player-6000-0B0B0B0B:1765313000:17078:1" }, -- the id's time
       { itemLink = headLink }, -- another item than the id's
       { itemLink = "|cffa335ee|Hitem:17078|h[Drape]|h|r|Kq1|k" },
     }) do
@@ -415,10 +652,9 @@ describe("presence (F4b, R69)", function()
   it("is recorded by the host at a roll and an award, under the active list", function()
     local ns = hostInRaid()
     ns.reserves.rolls.StartRoll(drapeLink, 20)
-    raidUnits.raid6 = { "Late", "Joiner" }
+    WowStub.units.raid6 = { "Late", "Joiner" }
     WowStub.now = NOW + 300
     ns.reserves.rolls.AwardFree("Late Joiner", headLink)
-    raidUnits.raid6 = nil
     local record = WowUtilsDB.localData.presence.K7Q2MX
     assert.equals(6, #record.members)
     assert.equals("Late Joiner", record.members[6])
@@ -435,6 +671,8 @@ describe("presence (F4b, R69)", function()
 end)
 
 describe("WUR1 results string (F5)", function()
+  local thunderfury = "|cffff8000|Hitem:19019::::::::60:::::|h[Thunderfury]|h|r"
+
   local function expected(ns)
     local raw = assert(ns.reservesFormat.DecodeJson(WowStub.readFile("spec/fixtures/reserves-results.json")))
     local awards = {}
@@ -442,24 +680,57 @@ describe("WUR1 results string (F5)", function()
     return { v = 1, listCode = raw.listCode, awards = awards, present = raw.present }
   end
 
+  local function award(ns, fields)
+    local a = assert(ns.reservesFormat.ParseAward(fields))
+    WowUtilsDB.localData.awards[a.id] = a
+    return a
+  end
+
   it("reads the string node's zlib wrote for the fixture", function()
     local ns = newAddon()
     assert.same(expected(ns), (ns.reservesFormat.DecodeResultsString(WowStub.readFile("spec/fixtures/reserves-results.wur1.txt"))))
   end)
 
-  it("writes the active list's awards and presence, and reads them back the same", function()
+  it("writes only our own awards of the active list with its presence, and reads them back the same", function()
     local ns = hostInRaid()
     local want = expected(ns)
-    for _, award in ipairs(want.awards) do WowUtilsDB.localData.awards[award.id] = award end
-    WowUtilsDB.localData.awards.other = assert(ns.reservesFormat.ParseAward({
-      id = "Player-6000-0A1B2C3D:1765313100:19019:1", listCode = "OTHER", itemId = 19019,
-      itemLink = "|cffff8000|Hitem:19019::::::::60:::::|h[Thunderfury]|h|r", winner = "Bob Smith", rollType = "MS", roll = 3, at = 1765313100,
-    }))
+    for _, a in ipairs(want.awards) do WowUtilsDB.localData.awards[a.id] = a end
+    award(ns, { id = "Player-6000-0A1B2C3D:1765313100:19019:1", listCode = "OTHER", itemId = 19019,
+      itemLink = thunderfury, winner = "Bob Smith", rollType = "MS", roll = 3, at = 1765313100 })
+    -- another loot master's award on the same list, even one not marked as heard, stays out (R77)
+    award(ns, { id = "Player-6000-0C0C0C0C:1765313100:19019:1", listCode = "K7Q2MX", itemId = 19019,
+      itemLink = thunderfury, winner = "Bob Smith", rollType = "MS", roll = 3, at = 1765313100 })
+    local heard = assert(ns.reservesFormat.ParseAward({ id = "Player-6000-0B0B0B0B:1765313100:19019:1", listCode = "K7Q2MX", itemId = 19019,
+      itemLink = thunderfury, winner = "Bob Smith", rollType = "MS", roll = 3, at = 1765313100 }))
+    assert.is_true(ns.reservesFormat.StoreHeardAward(WowUtilsDB.localData.awards, heard, "rowzy-forsen", NOW))
     WowUtilsDB.localData.presence.K7Q2MX = { members = want.present, first = NOW, last = NOW }
     ns.reserves.SlashCommand("results")
     assert.equals("WUR1:", ns.shownDetail.body:sub(1, 5))
     assert.matches("K7Q2MX, 2 awards", ns.shownDetail.title, 1, true)
     assert.same(want, (ns.reservesFormat.DecodeResultsString(ns.shownDetail.body)))
+  end)
+
+  it("writes our awards without a list from the last 12 hours with 'none', even while a list is active", function()
+    local ns = hostInRaid()
+    local recent = award(ns, { id = "Player-6000-0A1B2C3D:1765312000:19019:1", itemId = 19019,
+      itemLink = thunderfury, winner = "Bob Smith", rollType = "FREE", at = NOW - 1000 })
+    award(ns, { id = "Player-6000-0A1B2C3D:1765263000:19019:1", itemId = 19019, -- 13 hours old
+      itemLink = thunderfury, winner = "Bob Smith", rollType = "FREE", at = NOW - 50000 })
+    local heard = assert(ns.reservesFormat.ParseAward({ id = "Player-6000-0B0B0B0B:1765312000:19019:1", itemId = 19019,
+      itemLink = thunderfury, winner = "Bob Smith", rollType = "FREE", at = NOW - 1000 }))
+    ns.reservesFormat.StoreHeardAward(WowUtilsDB.localData.awards, heard, "rowzy-forsen", NOW)
+    ns.reserves.SlashCommand("results none")
+    assert.matches("without a list, 1 award", ns.shownDetail.title, 1, true)
+    local results = ns.reservesFormat.DecodeResultsString(ns.shownDetail.body)
+    assert.is_nil(results.listCode)
+    assert.same({ recent }, results.awards)
+  end)
+
+  it("says so when the typed code isn't one, instead of using the active list", function()
+    local ns = hostInRaid()
+    ns.reserves.SlashCommand("results BAD|CODE")
+    assert.is_nil(ns.shownDetail)
+    assert.same({ "'BAD|CODE' isn't a list code." }, WowStub.printed)
   end)
 
   it("refuses a newer version whole and says to update", function()

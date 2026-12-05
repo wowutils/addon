@@ -197,9 +197,12 @@ end
 ---Forever isn't known yet, so this goes from strict to lenient and logs which way it got there:
 ---an exact name-surname match; a first name alone when exactly one member has it; else the client's
 ---own reading of the name as a unit.
+---Strict callers (roll lines, roll picks, the master loot give) only take the first two: the client's
+---own reading can't tell two members with one first name apart, and those paths decide who gets loot.
 ---@param name string?
+---@param strict boolean?
 ---@return string? unit
-function private.resolveSender(name)
+function private.resolveSender(name, strict)
   local slug = ns.helpers.NormalizeCharacterName(name)
   if not slug then return nil end
   local first, rest = slug:match("^([^%-]+)%-?(.*)$")
@@ -218,6 +221,9 @@ function private.resolveSender(name)
     unit, path = exact[1], "exact name"
   elseif #exact == 0 and #byFirstName == 1 then
     unit, path = byFirstName[1], "first name"
+  elseif strict then
+    logOnce("unresolvedStrict:" .. slug, "'%s' doesn't name exactly one member of our group, refused", name)
+    return nil
   else
     for _, candidate in ipairs(units) do
       if private.unitIsUnit(name, candidate) then
@@ -453,6 +459,7 @@ do
   ---seconds (versionPing), so a second check counts their recent answer instead
   ---@type table<string, {version:string, protocol:number, at:number}>
   local heard = {}
+  ns.reserves.heardReplies = heard -- read by the specs, the prune in StartVersionCheck keeps it small
   local checkTime = 15 -- replies are jittered up to 10 seconds
   local heardKeepTime = 30 -- the reply limit in versionPing
 

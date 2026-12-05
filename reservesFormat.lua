@@ -45,6 +45,7 @@ local strsub, strfind, strchar, strbyte = string.sub, string.find, string.char, 
 ---@field roll number?
 ---@field at number
 ---@field instanceId number?
+---@field heardFrom string? on awards heard from a guildmate: the sender's slug as the game client named them (R77). not in F5
 
 ---@class wowutils_reservesFormat
 ns.reservesFormat = {
@@ -63,7 +64,9 @@ ns.reservesFormat = {
   maxHard = 100,
   resultsStringVersion = 1, -- newest WUR<n>: results string we write and read
   maxResultsBytes = 256*1024,
-  maxAwards = 2000, -- awards held at once, guildmates' broadcasts stop being stored past it
+  maxAwards = 2000, -- awards held at once, past it the oldest heard award makes room
+  maxHeardPerLootMaster = 200, -- heard awards kept per loot master, past it their oldest makes room
+  heardFutureSlack = 60*60, -- a heard award may be this far ahead of our clock, never more
   maxPresenceMembers = 120, -- a 40 player raid swapping people over a night stays well below it
   rollChoiceGrace = 5, -- seconds a choice may arrive after the roll window closed, addon messages queue
 }
@@ -836,7 +839,8 @@ end
 
 ---@class wowutils_roll
 ---@field name string
----@field roll number 1-100, as the server rolled it
+---@field roll number as the server rolled it
+---@field high number 100, or 99 for an OS roll (R78)
 ---@field rollType "SR"|"MS"|"OS"
 ---@field bonus number SR+ from the list, only on an SR roll
 ---@field reserved boolean the roller reserved this item on the list
@@ -853,18 +857,40 @@ function F.NewRollSession(id, itemId, itemLink, now, seconds)
   return { id = id, itemId = itemId, itemLink = itemLink, endsAt = now + seconds, rolls = {}, choices = {}, awarded = {} }
 end
 
+---Whether a list entry is this group member. A first name alone on either side counts only when exactly
+---one member of the whole group has that first name, else it could be someone else's reserve.
+---@param entryName string as the list has it
+---@param name string the member as the group knows them
+---@param groupNames string[]? everyone in the group
+---@return boolean
+function F.MatchesReserver(entryName, name, groupNames)
+  local normalize = ns.helpers.NormalizeCharacterName
+  local entrySlug, slug = normalize(entryName), normalize(name)
+  if not (entrySlug and slug) then return false end
+  if entrySlug == slug then return true end
+  if not ns.helpers.IsSameCharacterName(entryName, name) then return false end
+  local first = entrySlug:match("^[^%-]+")
+  local count = 0
+  for _, member in ipairs(groupNames or {}) do
+    local memberSlug = normalize(member)
+    if memberSlug and memberSlug:match("^[^%-]+") == first then count = count + 1 end
+  end
+  return count == 1
+end
+
 ---Whether a character reserved an item on the list, and their SR+ for it (F3 bonus). Two entries for
 ---one character count their best bonus.
 ---@param list wowutils_reserveList?
 ---@param itemId number
 ---@param name string
+---@param groupNames string[]? everyone in the group, see MatchesReserver
 ---@return boolean reserved
 ---@return number bonus
-function F.ReserveBonus(list, itemId, name)
+function F.ReserveBonus(list, itemId, name, groupNames)
   if not list then return false, 0 end
   local reserved, bonus = false, 0
   for _, reserver in ipairs((F.GetItemReserves(list, itemId))) do
-    if ns.helpers.IsSameCharacterName(reserver.name, name) then
+    if F.MatchesReserver(reserver.name, name, groupNames) then
       reserved = true
       bonus = math.max(bonus, reserver.bonus or 0)
     end
@@ -872,13 +898,15 @@ function F.ReserveBonus(list, itemId, name)
   return reserved, bonus
 end
 
----A plain /roll counts as SR for a reserver, else MS. A pick can only lower that: SR without a reserve
----is MS.
+---A 1-99 roll is OS (R78), the server says so and no addon is needed. A 1-100 roll counts as SR for a
+---reserver, else MS. A pick can only lower that: SR without a reserve is MS.
 ---@param reserved boolean
 ---@param choice "SR"|"MS"|"OS"|nil
+---@param high number the roll's upper bound, 99 or 100
 ---@return "SR"|"MS"|"OS"
-function F.ClassifyRoll(reserved, choice)
-  if choice == "OS" or choice == "MS" then return choice end
+function F.ClassifyRoll(reserved, choice, high)
+  if high == 99 or choice == "OS" then return "OS" end
+  if choice == "MS" then return "MS" end
   return reserved and "SR" or "MS"
 end
 
@@ -898,20 +926,21 @@ end
 ---@param low number
 ---@param high number
 ---@param now number GetTime()
+---@param groupNames string[]? everyone in the group, see MatchesReserver
 ---@return wowutils_roll? roll
 ---@return string? reason
-function F.AddRoll(session, list, name, roll, low, high, now)
+function F.AddRoll(session, list, name, roll, low, high, now, groupNames)
   if now > session.endsAt then return nil, "outside the roll window" end
-  if low ~= 1 or high ~= 100 or roll < 1 or roll > 100 then
+  if low ~= 1 or (high ~= 100 and high ~= 99) or roll < 1 or roll > high then
     return nil, sformat("out of range (%d, %d-%d)", roll, low, high)
   end
   local slug = ns.helpers.NormalizeCharacterName(name)
   if not slug then return nil, "no name" end
   if session.rolls[slug] then return nil, "a second roll" end
-  local reserved, bonus = F.ReserveBonus(list, session.itemId, name)
+  local reserved, bonus = F.ReserveBonus(list, session.itemId, name, groupNames)
   ---@type wowutils_roll
-  local entry = { name = name, roll = roll, reserved = reserved, at = now, rollType = "MS", bonus = 0 }
-  private.setRollType(entry, F.ClassifyRoll(reserved, session.choices[slug]), bonus)
+  local entry = { name = name, roll = roll, high = high, reserved = reserved, at = now, rollType = "MS", bonus = 0 }
+  private.setRollType(entry, F.ClassifyRoll(reserved, session.choices[slug], high), bonus)
   session.rolls[slug] = entry
   return entry
 end
@@ -923,9 +952,10 @@ end
 ---@param name string
 ---@param choice any
 ---@param now number GetTime()
+---@param groupNames string[]? everyone in the group, see MatchesReserver
 ---@return boolean ok
 ---@return string? reason
-function F.SetChoice(session, list, name, choice, now)
+function F.SetChoice(session, list, name, choice, now, groupNames)
   if not F.rollTypeRank[choice] then return false, "not a roll type" end
   if now > session.endsAt + F.rollChoiceGrace then return false, "outside the roll window" end
   local slug = ns.helpers.NormalizeCharacterName(name)
@@ -934,8 +964,8 @@ function F.SetChoice(session, list, name, choice, now)
   session.choices[slug] = choice
   local roll = session.rolls[slug]
   if roll and not roll.flipped then
-    local _, bonus = F.ReserveBonus(list, session.itemId, roll.name)
-    private.setRollType(roll, F.ClassifyRoll(roll.reserved, choice), bonus)
+    local _, bonus = F.ReserveBonus(list, session.itemId, roll.name, groupNames)
+    private.setRollType(roll, F.ClassifyRoll(roll.reserved, choice, roll.high), bonus)
   end
   return true
 end
@@ -945,11 +975,12 @@ end
 ---@param session wowutils_rollSession
 ---@param list wowutils_reserveList?
 ---@param slug string
+---@param groupNames string[]? everyone in the group, see MatchesReserver
 ---@return wowutils_roll? roll
-function F.FlipRoll(session, list, slug)
+function F.FlipRoll(session, list, slug, groupNames)
   local roll = session.rolls[slug]
   if not roll then return nil end
-  local _, bonus = F.ReserveBonus(list, session.itemId, roll.name)
+  local _, bonus = F.ReserveBonus(list, session.itemId, roll.name, groupNames)
   private.setRollType(roll, F.rollTypeFlip[roll.rollType] or "MS", bonus)
   roll.flipped = true
   return roll
@@ -987,23 +1018,6 @@ function F.RollText(roll)
   return sformat("%s %d%s", roll.rollType, roll.roll, bonusText(roll.bonus))
 end
 
----Which master loot candidate a winner is: an exact name first, else a first name only one candidate has.
----@param candidates table<number, string> candidate index -> name as the client gives it
----@param winner string
----@return number? index
-function F.FindCandidateIndex(candidates, winner)
-  local slug = ns.helpers.NormalizeCharacterName(winner)
-  if not slug then return nil end
-  local loose
-  for index, name in pairs(candidates) do
-    if ns.helpers.NormalizeCharacterName(name) == slug then return index end
-    if ns.helpers.IsSameCharacterName(name, winner) then
-      if loose then return nil end -- two candidates fit, giving to either could be wrong
-      loose = index
-    end
-  end
-  return loose
-end
 --#endregion
 
 --#region awards (F4)
@@ -1097,32 +1111,82 @@ function F.AwardToWire(award)
   }
 end
 
----Stores an award by id, once (R34). Guildmates' copies stop at the size cap, our own always go in.
+---Stores one of our own awards by id (R34). Our own always go in, the size cap only evicts heard ones.
 ---@param awards table<string, wowutils_award>
 ---@param award wowutils_award
----@param own boolean? written by us
 ---@return boolean stored
----@return string? reason
-function F.StoreAward(awards, award, own)
-  if awards[award.id] then return false, "already stored" end
-  if not own then
-    local count = 0
-    for _ in pairs(awards) do count = count + 1 end
-    if count >= F.maxAwards then return false, "the award log is full" end
-  end
+function F.StoreAward(awards, award)
+  if awards[award.id] then return false end
   awards[award.id] = award
   return true
 end
 
----Awards of one list, oldest first. Without a code: the awards made with no list active since a time.
+---the oldest heard award, of one loot master when a GUID is given
 ---@param awards table<string, wowutils_award>
+---@param guid string?
+---@return string? id
+---@return number count heard awards counted (of that loot master)
+function private.oldestHeard(awards, guid)
+  local oldestId, oldestAt, count = nil, math.huge, 0
+  for id, award in pairs(awards) do
+    if type(award) == "table" and award.heardFrom and (not guid or id:sub(1, #guid + 1) == guid .. ":") then
+      count = count + 1
+      if (award.at or 0) < oldestAt then
+        oldestId, oldestAt = id, award.at or 0
+      end
+    end
+  end
+  return oldestId, count
+end
+
+---Stores an award a guildmate broadcast (R5, R77), once per id. heardFrom is the sender the game
+---client vouched for, which the bridge uploads so the server can check the loot master. Awards from
+---outside the 30 day window or from the future are refused; past a loot master's cap or the log's cap
+---the oldest heard award makes room, our own awards are never evicted.
+---@param awards table<string, wowutils_award>
+---@param award wowutils_award as ParseAward returns it
+---@param heardFrom string the sender's slug
+---@param now number server time
+---@return boolean stored
+---@return string? reason why not
+---@return string? evicted id of the award that made room
+function F.StoreHeardAward(awards, award, heardFrom, now)
+  if awards[award.id] then return false, "already stored" end
+  if award.at < now - F.awardKeepTime or award.at > now + F.heardFutureSlack then
+    return false, sformat("its time %d is outside the 30 day window", award.at)
+  end
+  local guid = award.id:match("^(.-):")
+  local evicted
+  local oldestOfGuid, guidCount = private.oldestHeard(awards, guid)
+  if guidCount >= F.maxHeardPerLootMaster then
+    evicted = oldestOfGuid
+  else
+    local count = 0
+    for _ in pairs(awards) do count = count + 1 end
+    if count >= F.maxAwards then
+      evicted = private.oldestHeard(awards)
+      if not evicted then return false, "the award log is full of our own awards" end
+    end
+  end
+  if evicted then awards[evicted] = nil end
+  award.heardFrom = heardFrom
+  awards[award.id] = award
+  return true, nil, evicted
+end
+
+---Our own awards of one list, oldest first (R77: a results string carries only the host's awards).
+---Without a code: our awards made with no list active since a time.
+---@param awards table<string, wowutils_award>
+---@param ownGuid string our GUID, award ids start with it
 ---@param listCode string?
 ---@param since number? server time, only for listCode nil
 ---@return wowutils_award[]
-function F.SelectAwards(awards, listCode, since)
+function F.SelectAwards(awards, ownGuid, listCode, since)
   local selected = {}
-  for _, award in pairs(awards) do
-    if type(award) == "table" and award.listCode == listCode and (listCode or (award.at or 0) >= (since or 0)) then
+  local prefix = ownGuid .. ":"
+  for id, award in pairs(awards) do
+    if type(award) == "table" and id:sub(1, #prefix) == prefix and not award.heardFrom
+      and award.listCode == listCode and (listCode or (award.at or 0) >= (since or 0)) then
       tinsert(selected, award)
     end
   end

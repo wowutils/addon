@@ -341,6 +341,18 @@ describe("version check", function()
     end
   end)
 
+  it("forgets answers older than the keep time when the next check starts", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
+    ns.reserves.OnGroupMessage("W", "1.0.12^1^Rowzy Forsen", "RAID", "Rowzy Forsen")
+    WowStub.time = WowStub.time + 20
+    ns.reserves.OnGroupMessage("W", "1.0.12^1^Tamsin Vale", "RAID", "Tamsin Vale")
+    WowStub.time = WowStub.time + 15
+    ns.reserves.StartVersionCheck()
+    local kept = {}
+    for slug in pairs(ns.reserves.heardReplies) do table.insert(kept, slug) end
+    assert.same({ "tamsin-vale" }, kept)
+  end)
+
   it("answers a ping at most once per 30 seconds", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
     ns.reserves.OnGroupMessage("V", "?", "RAID", "Rowzy Forsen")
