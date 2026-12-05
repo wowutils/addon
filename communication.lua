@@ -45,7 +45,9 @@ local groupMessageTypes = {
   [ns.enums.addonMessagesTypes.versionPong] = true,
 }
 local groupDistributions = { RAID = true, PARTY = true, INSTANCE_CHAT = true }
--- base64 of a zlib'd list share is a few KB, anything far past that is dropped before it is inflated
+-- base64 of a zlib'd list share is a few KB, anything far past that is dropped before it is inflated.
+-- zlib tops out around 1000:1, so a crafted 16 KB payload can still inflate to roughly 12 MB once
+-- before the second cap throws it away. accepted: one short allocation, never stored or parsed
 local maxGroupPayload = 16*1024
 local maxGroupData = 64*1024
 ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, sender)

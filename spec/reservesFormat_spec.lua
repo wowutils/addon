@@ -281,8 +281,28 @@ describe("json and size limits", function()
     local ns = newAddon()
     local entries = {}
     for i = 1, 500 do entries[i] = { name = "Raider" .. i, items = { { itemId = i } } } end
-    local list = ns.reservesFormat.ParseList({ code = "BIG", entries = entries })
+    local list, _, cut = ns.reservesFormat.ParseList({ code = "BIG", entries = entries })
     assert.equals(ns.reservesFormat.maxEntries, #list.entries)
-    assert.is_nil((ns.reservesFormat.DecodeListShare(string.rep(" ", ns.reservesFormat.maxListBytes + 1) .. "{}")))
+    assert.matches("420 entries", cut, 1, true)
+  end)
+
+  it("keeps at most the item and hard reserve limits", function()
+    local ns = newAddon()
+    local F = ns.reservesFormat
+    local items, hard = {}, {}
+    for i = 1, 15 do items[i] = { itemId = i } end
+    for i = 1, 120 do hard[i] = { itemId = i } end
+    local list, _, cut = F.ParseList({ code = "BIG", entries = { { name = "Tamsin Vale", items = items } }, hard = hard })
+    assert.equals(F.maxItemsPerEntry, #list.entries[1].items)
+    assert.equals(F.maxHard, #list.hard)
+    assert.equals("list 'BIG' cut at the size limits: 0 entries, 5 items, 20 hard reserves dropped", cut)
+  end)
+
+  it("refuses a list share past the size limit even when it is a valid list", function()
+    local ns = newAddon()
+    local F = ns.reservesFormat
+    local valid = F.EncodeListShare(fixtureList(ns))
+    assert.is_table((F.DecodeListShare(string.rep(" ", 100) .. valid)))
+    assert.is_nil((F.DecodeListShare(string.rep(" ", F.maxListBytes) .. valid)))
   end)
 end)

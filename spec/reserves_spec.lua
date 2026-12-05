@@ -37,7 +37,9 @@ local function newAddon(opts)
     for unit in pairs(WowStub.units) do if unit:match("^raid") then n = n + 1 end end
     return n
   end
-  _G.UnitIsGroupLeader = function(unit) return opts.leader ~= nil and UnitIsUnit(unit, opts.leader) end
+  local state = { leader = opts.leader }
+  _G.UnitIsGroupLeader = function(unit) return state.leader ~= nil and UnitIsUnit(unit, state.leader) end
+  ns.setLeader = function(unit) state.leader = unit end
   _G.GetLootMethod = function()
     if opts.masterLooterRaidIndex then return "master", nil, opts.masterLooterRaidIndex end
     return "group"
@@ -115,6 +117,24 @@ describe("following the host", function()
     })))
     ns.reserves.OnGroupMessage("T", forged, "RAID", "Tamsin Vale")
     assert.is_nil(WowUtilsDB.localData.reserves.lists.K7Q2MX)
+  end)
+
+  it("stops taking lists from a host who handed leadership on", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
+    ns.reserves.OnGroupMessage("S", "K7Q2MX^abc", "RAID", "Rowzy Forsen")
+    ns.setLeader("raid3")
+    ns.reserves.OnGroupMessage("T", ns.reservesFormat.EncodeListShare(fixtureList(ns)), "RAID", "Rowzy Forsen")
+    assert.is_nil(WowUtilsDB.localData.reserves.lists.K7Q2MX)
+  end)
+
+  it("as the host, shares the list with group members who ask, not with strangers", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
+    useFixture(ns)
+    ns.reserves.OnGroupMessage("U", "K7Q2MX", "RAID", "Random Stranger")
+    assert.same({}, ns.sent)
+    ns.reserves.OnGroupMessage("U", "K7Q2MX", "RAID", "Tamsin Vale")
+    assert.equals(1, #ns.sent)
+    assert.equals("T", ns.sent[1].msgType)
   end)
 
   it("as the host, keeps its own list whoever sends one", function()
@@ -242,7 +262,7 @@ describe("drop announce", function()
     assert.equals(3, #ns.chat)
   end)
 
-  it("holds chat while it is restricted and sends it once lifted", function()
+  it("holds raid lines while chat is restricted and sends them once lifted", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
     useFixture(ns)
     ns.restrictedAddonMessages = true
@@ -251,6 +271,36 @@ describe("drop announce", function()
     ns.restrictedAddonMessages = false
     ns.reserves.ChatRestrictionsLifted()
     assert.equals(1, #ns.chat)
+  end)
+
+  it("holds at most 20 raid lines, the newest, and none older than a minute", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
+    useFixture(ns)
+    ns.restrictedAddonMessages = true
+    for i = 1, 25 do
+      ns.reserves.OnLootWindow({ { itemLink = drape[1].itemLink, sourceGuid = "Creature-" .. i } })
+    end
+    ns.restrictedAddonMessages = false
+    ns.reserves.ChatRestrictionsLifted()
+    assert.equals(20, #ns.chat)
+
+    ns.chat = {}
+    ns.restrictedAddonMessages = true
+    ns.reserves.OnLootWindow({ { itemLink = drape[1].itemLink, sourceGuid = "Creature-old" } })
+    WowStub.time = WowStub.time + 61
+    ns.restrictedAddonMessages = false
+    ns.reserves.ChatRestrictionsLifted()
+    assert.same({}, ns.chat)
+  end)
+
+  it("doesn't hold whisper replies, the raider asks again", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
+    useFixture(ns)
+    ns.restrictedAddonMessages = true
+    ns.events.CHAT_MSG_WHISPER("!sr", "Tamsin Vale")
+    ns.restrictedAddonMessages = false
+    ns.reserves.ChatRestrictionsLifted()
+    assert.same({}, ns.chat)
   end)
 end)
 
@@ -264,6 +314,20 @@ describe("version check", function()
     local rows = {}
     for _, row in ipairs(ns.reserves.lastVersionCheck.rows) do rows[row.name] = row.status end
     assert.same({ ["Me Self"] = "ok", ["Rowzy Forsen"] = "ok", ["Tamsin Vale"] = "none" }, rows)
+  end)
+
+  it("counts a recent answer in a second check, when the member stays quiet for 30 seconds", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
+    ns.reserves.StartVersionCheck()
+    ns.reserves.OnGroupMessage("W", "1.0.12^1^Rowzy Forsen", "RAID", "Rowzy Forsen")
+    ns.reserves.OnGroupMessage("W", "1.0.12^1^Tamsin Vale", "RAID", "Tamsin Vale")
+    runTimers()
+    WowStub.time = WowStub.time + 20
+    ns.reserves.StartVersionCheck() -- nobody answers this one, they answered 20 seconds ago
+    runTimers()
+    for _, row in ipairs(ns.reserves.lastVersionCheck.rows) do
+      assert.equals("ok", row.status, row.name)
+    end
   end)
 
   it("answers a ping at most once per 30 seconds", function()

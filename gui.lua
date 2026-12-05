@@ -1576,23 +1576,39 @@ function GUI:CreateReservesPanel(parent)
     scroll:UpdateScrollChildRect()
   end
 
-  -- uncached items show as "item 17078" until the client has them, redraw once they come in. only
-  -- while the tab is shown, and once per burst: a list asks for many items at the same time
+  -- uncached items show as "item 17078" until the client has them, redraw once one of ours comes in.
+  -- only while the tab is shown, and once per burst: a list asks for many items at the same time
   local itemWatcher = CreateFrame("Frame", nil, parent)
   local refreshQueued = false
-  local watching = pcall(itemWatcher.RegisterEvent, itemWatcher, "GET_ITEM_INFO_RECEIVED")
-  if watching then
-    itemWatcher:SetScript("OnEvent", function()
-      if refreshQueued or not parent:IsVisible() then return end
-      refreshQueued = true
-      C_Timer.After(0.3, function()
-        refreshQueued = false
-        if parent:IsVisible() then Refresh() end
-      end)
-    end)
-  else
-    ns.reserves.LogOnce("noItemInfoEvent", "GET_ITEM_INFO_RECEIVED doesn't exist, item names fill in on Refresh")
+  local function IsShownItem(itemId)
+    local list = ns.reserves.GetActiveList()
+    if not (list and itemId) then return false end
+    for _, entry in ipairs(list.entries) do
+      for _, item in ipairs(entry.items) do
+        if item.itemId == itemId then return true end
+      end
+    end
+    for _, h in ipairs(list.hard) do
+      if h.itemId == itemId then return true end
+    end
+    return false
   end
+  itemWatcher:SetScript("OnEvent", function(_, _, itemId, success)
+    if not success or refreshQueued or not IsShownItem(itemId) then return end
+    refreshQueued = true
+    C_Timer.After(0.3, function()
+      refreshQueued = false
+      if parent:IsVisible() then Refresh() end
+    end)
+  end)
+  parent:HookScript("OnShow", function()
+    if not pcall(itemWatcher.RegisterEvent, itemWatcher, "GET_ITEM_INFO_RECEIVED") then
+      ns.reserves.LogOnce("noItemInfoEvent", "GET_ITEM_INFO_RECEIVED doesn't exist, item names fill in on Refresh")
+    end
+  end)
+  parent:HookScript("OnHide", function()
+    itemWatcher:UnregisterAllEvents()
+  end)
 
   return Refresh
 end

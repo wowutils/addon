@@ -305,6 +305,7 @@ end
 ---@param raw any
 ---@return wowutils_reserveList? list
 ---@return string? err
+---@return string? cut what the size limits dropped from an otherwise good list, for the log
 function F.ParseList(raw)
   if type(raw) ~= "table" then return nil, "not a reserve list" end
   local code = F.CleanCode(raw.code)
@@ -320,7 +321,9 @@ function F.ParseList(raw)
     entries = {},
     hard = {},
   }
+  local cutEntries, cutItems, cutHard = 0, 0, 0
   if type(raw.entries) == "table" then
+    cutEntries = math.max(0, #raw.entries - F.maxEntries)
     for index, rawEntry in ipairs(raw.entries) do
       if index > F.maxEntries then break end
       local name = type(rawEntry) == "table" and private.cleanText(rawEntry.name, 48)
@@ -328,6 +331,7 @@ function F.ParseList(raw)
         ---@type wowutils_reserveEntry
         local entry = { name = name, class = private.cleanClass(rawEntry.class), items = {} }
         if type(rawEntry.items) == "table" then
+          cutItems = cutItems + math.max(0, #rawEntry.items - F.maxItemsPerEntry)
           for itemIndex, rawItem in ipairs(rawEntry.items) do
             if itemIndex > F.maxItemsPerEntry then break end
             local itemId = type(rawItem) == "table" and private.cleanInteger(rawItem.itemId)
@@ -341,6 +345,7 @@ function F.ParseList(raw)
     end
   end
   if type(raw.hard) == "table" then
+    cutHard = math.max(0, #raw.hard - F.maxHard)
     for index, rawHard in ipairs(raw.hard) do
       if index > F.maxHard then break end
       local itemId = type(rawHard) == "table" and private.cleanInteger(rawHard.itemId)
@@ -352,6 +357,9 @@ function F.ParseList(raw)
         })
       end
     end
+  end
+  if cutEntries + cutItems + cutHard > 0 then
+    return list, nil, sformat("list '%s' cut at the size limits: %d entries, %d items, %d hard reserves dropped", code, cutEntries, cutItems, cutHard)
   end
   return list
 end
@@ -424,11 +432,11 @@ function F.DecodeListString(str)
     return nil, "That reserve list string is damaged."
   end
   local raw = F.DecodeJson(json)
-  local list, err = F.ParseList(raw)
+  local list, err, cut = F.ParseList(raw)
   if not list then
     return nil, sformat("That reserve list string is damaged (%s).", err or "unknown")
   end
-  return list
+  return list, nil, cut
 end
 
 ---@param list wowutils_reserveList
@@ -451,6 +459,7 @@ end
 ---@param payload string
 ---@return wowutils_reserveList? list
 ---@return string? err
+---@return string? cut see ParseList
 function F.DecodeListShare(payload)
   if type(payload) ~= "string" or #payload > F.maxListBytes then return nil, "list too large" end
   local raw, err = F.DecodeJson(payload)
@@ -744,9 +753,10 @@ function F.ReadDataReserves(data)
     local reserves = type(group) == "table" and group.reserves
     if type(reserves) == "table" and type(reserves.lists) == "table" then
       for _, raw in ipairs(reserves.lists) do
-        local list, err = F.ParseList(raw)
+        local list, err, cut = F.ParseList(raw)
         if list then
           tinsert(lists, list)
+          if cut then tinsert(problems, sformat("group '%s': %s", tostring(group.groupId), cut)) end
         else
           tinsert(problems, sformat("group '%s': %s", tostring(group.groupId), err or "unknown"))
         end

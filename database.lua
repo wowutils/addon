@@ -294,7 +294,7 @@ WowUtilsDB = WowUtilsDB or {
     notifications = CopyTable(notificationDefaults),
     craftingOrders = ns.IsRetail and CopyTable(craftingOrderDefaults) or nil,
   },
-  localData = { lootWindows = {}, reserves = { lists = {} }, awards = {}, softresLog = {} },
+  localData = { lootWindows = {} },
 }
 
 WowUtilsDB.lastClient = WOW_PROJECT_ID
@@ -411,19 +411,21 @@ end
 if not WowUtilsDB.localData.lootWindows then -- installs from before lootWindows existed
   WowUtilsDB.localData.lootWindows = {}
 end
--- soft reserves, back-filled like everything above. localData never goes out to guildmates, so
--- neither dbVersion nor configVersion has to move for these
-if not WowUtilsDB.localData.reserves then
-  WowUtilsDB.localData.reserves = { lists = {} }
-end
-if not WowUtilsDB.localData.reserves.lists then
-  WowUtilsDB.localData.reserves.lists = {}
-end
-if not WowUtilsDB.localData.awards then
-  WowUtilsDB.localData.awards = {}
-end
-if not WowUtilsDB.localData.softresLog then -- what the soft reserve code detected and did, /wu sr log
-  WowUtilsDB.localData.softresLog = {}
+-- soft reserves are forever only, back-filled like everything above. localData never goes out to
+-- guildmates, so neither dbVersion nor configVersion has to move for these
+if ns.IsForever then
+  if not WowUtilsDB.localData.reserves then
+    WowUtilsDB.localData.reserves = { lists = {} }
+  end
+  if not WowUtilsDB.localData.reserves.lists then
+    WowUtilsDB.localData.reserves.lists = {}
+  end
+  if not WowUtilsDB.localData.awards then
+    WowUtilsDB.localData.awards = {}
+  end
+  if not WowUtilsDB.localData.softresLog then -- what the soft reserve code detected and did, /wu sr log
+    WowUtilsDB.localData.softresLog = {}
+  end
 end
 ---@type wowutils_ownChar|wowutils_ownChar_forever
 local charDB = WowUtilsDB.ownCharacters[ns.me.guid]

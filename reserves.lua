@@ -307,10 +307,11 @@ end
 ---@return boolean ok
 ---@return string message shown to the player
 function ns.reserves.ImportString(str)
-  local list, err = F.DecodeListString(str)
+  local list, err, cut = F.DecodeListString(str)
   if not list then
     return false, err or "That reserve list string is damaged."
   end
+  if cut then log("pasted %s", cut) end
   private.storeList(list, "paste")
   ns.reserves.SetActive(list.code)
   return true, sformat("Imported %s with %d reserver%s.", list.code, #list.entries, #list.entries == 1 and "" or "s")
@@ -375,12 +376,14 @@ handlers[types.reservesActive] = function(data, sender)
   local rawCode, fingerprint = strsplit("^", data, 2)
   local code = F.CleanCode(rawCode)
   if not code then return end
+  -- "ignored" lines are logged once per reason and sender, so someone spamming can't push the
+  -- first raid's trace out of the 200 line log
   if ns.reserves.IsHost() then
-    log("ignored active list '%s' from '%s', we are the host", code, sender)
+    logOnce("ignoredActive:host:" .. sender, "ignored active list '%s' from '%s', we are the host", code, sender)
     return
   end
   if not private.isHostSender(sender) then
-    log("ignored active list '%s' from '%s', who isn't the host", code, sender)
+    logOnce("ignoredActive:notHost:" .. sender, "ignored active list '%s' from '%s', who isn't the host", code, sender)
     return
   end
   local store = private.store()
@@ -396,25 +399,26 @@ end
 handlers[types.reservesListShare] = function(data, sender)
   local store = private.store()
   local active = store.active
-  -- a share only fills in the list we follow, from the host we follow it from. the host never takes
-  -- one, it holds the list the raid is meant to see
+  -- a share only fills in the list we follow, from the host we follow it from. the IsHost() part is
+  -- defence in depth: isHostSender below already turns away anyone but the host, and the host is us
   if ns.reserves.IsHost() or not active or active.by == "self" then
-    log("ignored a list from '%s', we don't follow anyone's list", sender)
+    logOnce("ignoredShare:notFollowing:" .. sender, "ignored a list from '%s', we don't follow anyone's list", sender)
     return
   end
   if ns.helpers.NormalizeCharacterName(sender) ~= ns.helpers.NormalizeCharacterName(active.by) or not private.isHostSender(sender) then
-    log("ignored a list from '%s', we follow '%s'", sender, active.by)
+    logOnce("ignoredShare:notHost:" .. sender, "ignored a list from '%s', we follow '%s'", sender, active.by)
     return
   end
-  local list, err = F.DecodeListShare(data)
+  local list, err, cut = F.DecodeListShare(data)
   if not list then
-    log("unreadable list from '%s': %s", sender, err)
+    logOnce("ignoredShare:unreadable:" .. sender, "unreadable list from '%s': %s", sender, err)
     return
   end
   if list.code ~= active.code then
-    log("ignored list '%s' from '%s', we follow '%s'", list.code, sender, active.code)
+    logOnce("ignoredShare:otherCode:" .. sender, "ignored list '%s' from '%s', we follow '%s'", list.code, sender, active.code)
     return
   end
+  if cut then log("shared %s", cut) end
   private.storeList(list, "share")
   log("received list '%s' from '%s' (%d reservers)", list.code, sender, #list.entries)
 end
@@ -443,15 +447,22 @@ end
 do
   ---@type table<string, {version:string, protocol:number}>?
   local pending
+  ---every answer heard, check or not: someone who answered a check moments ago stays quiet for 30
+  ---seconds (versionPing), so a second check counts their recent answer instead
+  ---@type table<string, {version:string, protocol:number, at:number}>
+  local heard = {}
   local checkTime = 15 -- replies are jittered up to 10 seconds
+  local heardKeepTime = 30 -- the reply limit in versionPing
 
   handlers[types.versionPong] = function(data, sender)
-    if not pending then return end
     local version, protocol, name = strsplit("^", data, 3)
     -- the reply names its sender itself, how CHAT_MSG_ADDON spells a two part name isn't known yet
-    local slug = ns.helpers.NormalizeCharacterName(name ~= "" and name or sender)
-    if slug then
-      pending[slug] = { version = version, protocol = tonumber(protocol) or 0 }
+    local slug = ns.helpers.NormalizeCharacterName((name and name ~= "") and name or sender)
+    if not slug then return end
+    local reply = { version = version, protocol = tonumber(protocol) or 0, at = GetTime() }
+    heard[slug] = reply
+    if pending then
+      pending[slug] = reply
     end
   end
 
@@ -463,6 +474,11 @@ do
       return
     end
     pending = {}
+    for slug, reply in pairs(heard) do
+      if GetTime() - reply.at < heardKeepTime then
+        pending[slug] = reply
+      end
+    end
     pending[ns.helpers.NormalizeCharacterName(ns.me.name)] = { version = ns.version.versionStr, protocol = F.protocolVersion }
     ns.communication.SendGroupMessage(types.versionPing, "?")
     ns.print(sformat("Checking addon versions, results in %d seconds.", checkTime))
@@ -508,8 +524,12 @@ function private.itemText(itemId)
 end
 
 do
-  ---lines held while chat is restricted (encounters), sent once the restriction lifts
-  local held = {}
+  ---raid lines held while chat is restricted (encounters), sent once the restriction lifts. bounded:
+  ---a long restriction keeps the newest lines and drops anything too old to still be about the loot
+  ---on screen. whispers aren't held, the raider just asks again
+  local held = {} -- {line:string, chatType:string, at:number}[]
+  local maxHeld = 20
+  local heldKeepTime = 60
 
   ---Chat through ChatThrottleLib, so our lines queue behind the raid's other addons instead of
   ---getting us disconnected. Alone there is no raid chat, the lines are printed for us only.
@@ -524,8 +544,17 @@ do
       return
     end
     if ns.restrictedAddonMessages then -- same rule the addon message queue follows
+      if chatType == "WHISPER" then
+        logOnce("chatDropped:whisper", "chat is restricted, a whisper reply was dropped")
+        return
+      end
       logOnce("chatHeld", "chat is restricted, holding %s lines until it lifts", chatType)
-      tinsert(held, { lines = lines, chatType = chatType, target = target })
+      for _, line in ipairs(lines) do
+        tinsert(held, { line = line, chatType = chatType, at = GetTime() })
+      end
+      while #held > maxHeld do
+        table.remove(held, 1)
+      end
       return
     end
     local ctl = _G.ChatThrottleLib
@@ -539,7 +568,9 @@ do
     local waiting = held
     held = {}
     for _, entry in ipairs(waiting) do
-      private.sendChat(entry.lines, entry.chatType, entry.target)
+      if GetTime() - entry.at <= heldKeepTime then
+        private.sendChat({ entry.line }, entry.chatType)
+      end
     end
   end
 end
@@ -583,9 +614,9 @@ do
     if not slug then return end
     -- strangers get nothing, only our own group. a whisper to ourselves is answered too, that's how
     -- the reply is tried out alone
+    if not ns.reserves.IsHost() then return end
     local isSelf = slug == ns.helpers.NormalizeCharacterName(ns.me.name)
     if not isSelf and not (private.inGroup() and private.resolveSender(sender)) then return end
-    if not ns.reserves.IsHost() then return end
     if GetTime() - (lastAnswered[slug] or -cooldown) < cooldown then return end
     lastAnswered[slug] = GetTime()
     logOnce("whisper", "answering !sr from '%s'", sender)
