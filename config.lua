@@ -60,6 +60,8 @@ if ns.IsRetail then
       [96442] = {}, -- Seeking Knowledge Week 3 of 5: Ley Line Assaults
       [96443] = {}, -- Seeking Knowledge Week 4 of 5: Magical Primessence
       [96444] = {}, -- Seeking Knowledge Week 5 of 5: Off-World Magic
+      [99509] = {}, -- Seeking Knowledge: Archival Logic
+      [99508] = {}, -- Seeking Knowledge: Memories and Tales
     },
     ---@type wowutils_config_lockouts
     lockouts = { -- raid lockouts packed into a single number, a set bit means the boss is still available. bit order follows these tables, so any change needs a configVersion bump and version specific handling for older masks (R handler, full syncs, stored data)
