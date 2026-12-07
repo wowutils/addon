@@ -46,10 +46,9 @@ local groupMessageTypes = {
   [ns.enums.addonMessagesTypes.rollStart] = true,
   [ns.enums.addonMessagesTypes.rollChoice] = true,
 }
--- the list share and the award are cbor, flagged as such in the header
+-- group messages sent as cbor, flagged as such in the header (the award and its undo flag it where they're sent)
 local cborMessageTypes = {
   [ns.enums.addonMessagesTypes.reservesListShare] = true,
-  [ns.enums.addonMessagesTypes.reservesAward] = true,
 }
 -- an award and its undo go to the guild instead, so every guildmate's file carries them to the bridge.
 -- 1.0.11 has no parser for their data types and drops them, with an error popup in debug mode. they
