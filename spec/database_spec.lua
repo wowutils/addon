@@ -24,7 +24,7 @@ describe("soft reserve stores in the saved variables", function()
   it("are back-filled on Forever, awards and presence at the top of localData", function()
     loadDatabase(false)
     local localData = WowUtilsDB.localData
-    assert.same({ lists = {}, log = {} }, localData.reserves)
+    assert.same({ lists = {}, log = {}, pendingUndos = {} }, localData.reserves)
     assert.same({}, localData.awards)
     assert.same({}, localData.presence)
   end)
@@ -103,6 +103,16 @@ describe("soft reserve stores in the saved variables", function()
     assert.equals(size, #log)
     assert.equals("new 3", log[1])
     assert.same({ "old 1", "old 2", "old 3" }, { log[size - 2], log[size - 1], log[size] })
+  end)
+
+  it("drop undos kept for awards older than 30 days on load", function()
+    loadDatabase(false)
+    local db = WowUtilsDB
+    local old = string.format("Player-6000-0B0B0B0B:%d:17078:1", NOW - 31 * DAY)
+    local new = string.format("Player-6000-0B0B0B0B:%d:17078:1", NOW - DAY)
+    db.localData.reserves.pendingUndos = { [old] = NOW - 30 * DAY, [new] = NOW - DAY }
+    loadDatabase(false, db)
+    assert.same({ [new] = NOW - DAY }, WowUtilsDB.localData.reserves.pendingUndos)
   end)
 
   it("drop presence older than 30 days on load, with the awards", function()

@@ -425,6 +425,9 @@ if ns.IsForever then
   if not reserves.log then -- added on 1.0.12, what the reserve code detected and did, /wu sr log
     reserves.log = {}
   end
+  if not reserves.pendingUndos then -- added on 1.0.12, undos heard before their award
+    reserves.pendingUndos = {}
+  end
   -- test builds before 1.0.12 kept the log at the top of localData
   if localData.softresLog then
     for _, line in ipairs(localData.softresLog) do
@@ -1023,6 +1026,10 @@ do
     local prunedPresence = ns.reservesFormat.PrunePresence(WowUtilsDB.localData.presence, GetServerTime())
     if prunedPresence > 0 then
       ns.Debug.print("removed %s presence record(s) older than 30 days", prunedPresence)
+    end
+    local prunedUndos = ns.reservesFormat.PruneUndos(WowUtilsDB.localData.reserves.pendingUndos, GetServerTime())
+    if prunedUndos > 0 then
+      ns.Debug.print("removed %s kept undo(s) for awards older than 30 days", prunedUndos)
     end
   end
 end

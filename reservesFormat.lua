@@ -40,6 +40,7 @@ local strsub, strfind, strchar, strbyte = string.sub, string.find, string.char, 
 ---@field roll number?
 ---@field at number
 ---@field instanceId number?
+---@field undone number? server time its loot master took it back. it stays in the log so the undo travels where the award went
 ---@field heardFrom string? on awards heard from a guildmate: the sender's slug as the game client named them. never in a results string
 ---@field autoAssigned boolean? on our own awards an auto assign rule gave. never on the wire
 ---@class wowutils_reservesFormat
@@ -62,6 +63,7 @@ ns.reservesFormat = {
   maxHeardPerSender = 200,
   heardFutureSlack = 60*60, -- a heard award may be this far ahead of our clock, never more
   maxPresenceMembers = 120, -- a 40 player raid swapping people over a night stays well below it
+  maxPendingUndos = 200, -- undos heard before their award, past it the one for the oldest award makes room
 }
 local private = {}
 
@@ -614,7 +616,7 @@ end
 ---@field endsAt number GetTime() the window closes at
 ---@field rolls table<string, wowutils_roll> slug -> roll
 ---@field choices table<string, "SR"|"MS"|"OS"> slug -> what the raider picked with the addon's buttons
----@field awarded table<string, boolean> slug -> the host gave them a copy
+---@field awarded table<string, string> slug -> id of the award that gave them a copy
 
 ---@class wowutils_roll
 ---@field name string
@@ -876,7 +878,18 @@ function ns.reservesFormat.ParseAward(raw)
     roll = roll,
     at = at,
     instanceId = raw.instanceId ~= nil and private.cleanInteger(raw.instanceId) or nil,
+    undone = private.cleanTime(raw.undone),
   }
+end
+
+---a server time: a positive integer, anything else reads as absent
+---@param value any
+---@return number?
+function private.cleanTime(value)
+  if type(value) ~= "number" then return nil end
+  value = private.cleanInteger(value)
+  if not value or value <= 0 then return nil end
+  return value
 end
 
 ---The award as the format writes it, without anything else a stored copy might carry.
@@ -893,6 +906,7 @@ function ns.reservesFormat.AwardToWire(award)
     roll = award.roll,
     at = award.at,
     instanceId = award.instanceId,
+    undone = award.undone,
   }
 end
 
@@ -1005,8 +1019,8 @@ function ns.reservesFormat.SelectAwards(awards, ownGuid, listCode, since)
   return selected
 end
 
----Gargul's +1s: the main spec awards each winner has on one list, heard ones included. SR, OS and free
----awards don't count, and without a list nobody has any.
+---Gargul's +1s: the main spec awards each winner has on one list, heard ones included. SR, OS, free
+---and taken back awards don't count, and without a list nobody has any.
 ---@param awards table<string, wowutils_award>
 ---@param listCode string?
 ---@return table<string, number> slug -> count
@@ -1014,12 +1028,110 @@ function ns.reservesFormat.CountPlusOnes(awards, listCode)
   local counts = {}
   if not listCode then return counts end
   for _, award in pairs(awards) do
-    if type(award) == "table" and award.listCode == listCode and award.rollType == "MS" then
+    if type(award) == "table" and award.listCode == listCode and award.rollType == "MS" and not award.undone then
       local slug = ns.helpers.NormalizeCharacterName(award.winner)
       if slug then counts[slug] = (counts[slug] or 0) + 1 end
     end
   end
   return counts
+end
+
+---the time an award id was written with
+---@param id any
+---@return number?
+function private.awardTime(id)
+  if type(id) ~= "string" then return nil end
+  local _, at = id:match(awardIdPattern)
+  return tonumber(at)
+end
+
+---Checks an undo from a guild broadcast: the award's id and when it was taken back, never before the
+---award itself.
+---@param raw any
+---@return {id:string, undone:number}? undo
+---@return string? err
+function ns.reservesFormat.ParseAwardUndo(raw)
+  if type(raw) ~= "table" then return nil, "not an undo" end
+  local id = type(raw.id) == "string" and #raw.id <= 80 and raw.id or ""
+  local at = private.awardTime(id)
+  if not at then return nil, "bad id" end
+  local undone = private.cleanTime(raw.undone)
+  if not undone then return nil, "bad time" end
+  if undone < at then return nil, "taken back before it was given" end
+  return { id = id, undone = undone }
+end
+
+---Applies an undo the award's loot master sent. One for an award we don't hold yet is kept, so the
+---award lands undone when it arrives. An undo is final: a second one changes nothing.
+---@param awards table<string, wowutils_award>
+---@param pending table<string, number> award id -> undone, the undos still waiting for their award
+---@param undo {id:string, undone:number} as ParseAwardUndo returns it
+---@param now number server time
+---@return boolean changed
+---@return string reason "applied", "kept" or why not
+function ns.reservesFormat.ApplyUndo(awards, pending, undo, now)
+  -- every refusal starts with two words of its own, the log keys its lines on them
+  if undo.undone > now + ns.reservesFormat.heardFutureSlack then
+    return false, sformat("too far in the future, its time %d", undo.undone)
+  end
+  local award = awards[undo.id]
+  if type(award) == "table" then
+    if award.undone then return false, "already taken back" end
+    award.undone = undo.undone
+    return true, "applied"
+  end
+  local at = private.awardTime(undo.id)
+  if not at or at < now - ns.config.awardKeepTime then
+    return false, "outside the 30 day window"
+  end
+  if pending[undo.id] then return false, "already kept" end
+  local count, oldestId, oldestAt = 0, nil, nil
+  for id in pairs(pending) do
+    count = count + 1
+    local keptAt = private.awardTime(id) or 0
+    if not oldestAt or keptAt < oldestAt or (keptAt == oldestAt and id < oldestId) then
+      oldestId, oldestAt = id, keptAt
+    end
+  end
+  if count >= ns.reservesFormat.maxPendingUndos then
+    if at <= oldestAt then return false, "older than every undo kept" end
+    pending[oldestId] = nil
+  end
+  pending[undo.id] = undo.undone
+  return true, "kept"
+end
+
+---A heard award that was taken back before it reached us lands undone.
+---@param pending table<string, number>
+---@param award wowutils_award just stored
+---@return boolean undone
+function ns.reservesFormat.ApplyPendingUndo(pending, award)
+  local undone = pending[award.id]
+  if not undone then return false end
+  pending[award.id] = nil
+  award.undone = award.undone or undone
+  return true
+end
+
+---Kept undos go with the awards they wait for, after the same 30 days.
+---@param pending table<string, number>
+---@param now number server time
+---@return number removed
+function ns.reservesFormat.PruneUndos(pending, now)
+  local threshold = now - ns.config.awardKeepTime
+  local toDelete = {}
+  for id, undone in pairs(pending) do
+    local at = private.awardTime(id)
+    if type(undone) ~= "number" or not at or at < threshold then
+      toDelete[id] = true
+    end
+  end
+  local removed = 0
+  for id in pairs(toDelete) do
+    pending[id] = nil
+    removed = removed + 1
+  end
+  return removed
 end
 --#end region
 
