@@ -15,12 +15,14 @@ local function newAddon(opts)
   })
   local ns = WowStub.load(WowStub.newNs(), { "enums.lua", "helpers.lua", "json.lua", "reservesFormat.lua" })
   ns.me = { name = "Me Self", guid = "Player-6000-0A1B2C3D", partialGuid = "6000-0A1B2C3D" }
-  ns.events = {
-    eventFrame = CreateFrame("Frame"),
-    RegisterEvent = function(event) ns.registered[event] = true end,
-    UnregisterEvent = function(event) ns.registered[event] = nil end,
-  }
-  ns.registered = {}
+  if not opts.realEvents then
+    ns.events = {
+      eventFrame = CreateFrame("Frame"),
+      RegisterEvent = function(event) ns.registered[event] = true end,
+      UnregisterEvent = function(event) ns.registered[event] = nil end,
+    }
+    ns.registered = {}
+  end
   ns.notifications = { AddMessage = function(text) table.insert(WowStub.printed, text) end }
   ns.DealAfterLoadingScreen = function() end
   ns.print = function(text) table.insert(WowStub.printed, text) end
@@ -68,8 +70,18 @@ local function newAddon(opts)
   _G.GiveMasterLoot = opts.candidates and function(slot, index) table.insert(ns.given, { slot, index }) end or nil
   _G.GetPlayerInfoByGUID = function() return nil end
   WowStub.load(ns, { "mapping.lua" })
+  if opts.realEvents then
+    -- events.lua itself, on the stubbed frame: its registrations are the frame's events
+    WowStub.load(ns, { "events.lua" })
+    ns.registered = ns.events.eventFrame.events
+  end
   WowStub.load(ns, { "reserves.lua", "reservesRolls.lua" })
   return ns
+end
+
+---an event as the client fires it, through the frame events.lua listens on
+local function fire(ns, event, ...)
+  ns.events.eventFrame:GetScript("OnEvent")(ns.events.eventFrame, event, ...)
 end
 
 local drapeLink = "|cffa335ee|Hitem:17078::::::::60:::::|h[Sapphiron Drape]|h|r"
@@ -878,16 +890,60 @@ describe("WUR1 results string", function()
   end)
 end)
 
+local reserveEvents = { "CHAT_MSG_WHISPER", "GROUP_ROSTER_UPDATE", "LOOT_CLOSED", "LOOT_SLOT_CLEARED", "CHAT_MSG_SYSTEM" }
+
+describe("events.lua on Forever", function()
+  it("registers the soft reserve events, the roll lines only while a roll counts", function()
+    local ns = newAddon({ realEvents = true })
+    for _, event in ipairs(reserveEvents) do
+      assert.equals(event ~= "CHAT_MSG_SYSTEM" or nil, ns.registered[event], event)
+    end
+  end)
+
+  it("forwards each soft reserve event to its handler", function()
+    local ns = newAddon({ realEvents = true })
+    local handlers = {
+      CHAT_MSG_WHISPER = ns.reserves,
+      GROUP_ROSTER_UPDATE = ns.reserves,
+      LOOT_CLOSED = ns.reserves.rolls,
+      LOOT_SLOT_CLEARED = ns.reserves.rolls,
+      CHAT_MSG_SYSTEM = ns.reserves.rolls,
+    }
+    local got = {}
+    for event, module in pairs(handlers) do
+      module[event] = function(...) got[event] = { ... } end
+    end
+    for _, event in ipairs(reserveEvents) do
+      fire(ns, event, "first " .. event, 2)
+      assert.same({ "first " .. event, 2 }, got[event], event)
+    end
+  end)
+
+  it("listens to roll lines from a roll's start to its close", function()
+    local ns = hostInRaid({ realEvents = true })
+    assert.is_nil(ns.registered.CHAT_MSG_SYSTEM)
+    assert.is_true(ns.reserves.rolls.StartRoll(drapeLink))
+    assert.is_true(ns.registered.CHAT_MSG_SYSTEM)
+    fire(ns, "CHAT_MSG_SYSTEM", "Rowzy Forsen rolls 87 (1-100)")
+    assert.same({ "Rowzy Forsen MS 87+0" }, order(ns))
+    closeRoll(ns)
+    assert.is_nil(ns.registered.CHAT_MSG_SYSTEM)
+  end)
+end)
+
 describe("retail", function()
-  it("never loads rolls, awards or presence", function()
+  it("never loads rolls, awards or presence, nor registers their events", function()
     WowStub.reset()
     _G.WOW_PROJECT_ID = _G.WOW_PROJECT_MAINLINE
+    _G.WowUtilsDB = { options = { warboundOptions = { enabled = false } } }
     local ns = WowStub.load(WowStub.newNs(), { "enums.lua", "helpers.lua", "json.lua", "reservesFormat.lua" })
-    ns.events = { eventFrame = CreateFrame("Frame") }
-    WowStub.load(ns, { "mapping.lua" })
-  WowStub.load(ns, { "reserves.lua", "reservesRolls.lua" })
+    WowStub.load(ns, { "mapping.lua", "events.lua", "reserves.lua", "reservesRolls.lua" })
     assert.is_nil(ns.reserves)
-    assert.is_nil(ns.events.CHAT_MSG_SYSTEM)
-    assert.same({}, ns.events.eventFrame.events)
+    local registered = ns.events.eventFrame.events
+    assert.is_true(registered.CURRENCY_DISPLAY_UPDATE) -- events.lua ran
+    for _, event in ipairs(reserveEvents) do
+      assert.is_nil(registered[event], event)
+      assert.is_nil(ns.events[event], event)
+    end
   end)
 end)
