@@ -51,9 +51,11 @@ local function newAddon(opts)
 
   ns.wire = wire
   ---a message as a sender on this format would put it on the wire, payload wrapped like prepString does
-  function ns.encodeMessage(msgType, payload)
+  ---@param versions string? the header's dbVersion and configVersion, "001001" by default
+  ---@param isCbor boolean?
+  function ns.encodeMessage(msgType, payload, versions, isCbor)
     local wrapped = C_EncodingUtil.EncodeBase64(C_EncodingUtil.CompressString(payload, Enum.CompressionMethod.Zlib))
-    return msgType .. "001001" .. "0" .. "S6000-0B0B0B0B@" .. wrapped
+    return msgType .. (versions or "001001") .. (isCbor and "1" or "0") .. "S6000-0B0B0B0B@" .. wrapped
   end
   ---delivers everything on the wire as the server would, to the receiving client's AceComm
   function ns.deliver(sender)
@@ -101,6 +103,15 @@ describe("raid list share", function()
     assert.equals("RAID", got.channel)
     assert.equals("Host Leader", got.sender)
     assert.same(list, (ns.reservesFormat.ParseList(got.data)))
+  end)
+
+  it("reads a list share from a newer addon whose guild data versions moved on", function()
+    local ns = newAddon({ inGroup = true, inRaid = true })
+    local list = bigList(ns)
+    local payload = ns.mapping.GetMsgData(ns.enums.context.reservesListShare, list)
+    ns.communication.msgHandlers.wowutilsS("wowutilsS", ns.encodeMessage("T", payload, "009009", true), "RAID", "Host Leader")
+    assert.equals(1, #ns.received)
+    assert.same(list, (ns.reservesFormat.ParseList(ns.received[1].data)))
   end)
 
   it("sends nothing while out of a group", function()

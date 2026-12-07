@@ -747,51 +747,45 @@ ns.mapping = {
       db.lastUpdateReceived = GetServerTime()
     end,
     -- soft reserves. these come from the group, not the guild, the award aside. the parsers only read
-    -- the payload, who may send what is decided in reserves.lua
+    -- the payload, who may send what is decided in reserves.lua. no configVersion/dbVersion guard:
+    -- reserves carry their own protocol version, so a bump for guild data never cuts reserves off
+    -- between addon versions
     [currentUsage.reservesActive] = function(configVersion, dbVersion, str, db, key, channel, sender) -- T
-      if configVersion > ns.config.configVersion or dbVersion > ns.config.currentDBVersion then return end
       if not ns.reserves or channel == "GUILD" then return end
       local code, fingerprint = strsplit("^", str, 2)
       ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.reservesActive, { code = code, fingerprint = fingerprint }, channel, sender)
     end,
     [currentUsage.reservesListShare] = function(configVersion, dbVersion, str, db, key, channel, sender) -- U
-      if configVersion > ns.config.configVersion or dbVersion > ns.config.currentDBVersion then return end
       if not ns.reserves or channel == "GUILD" then return end
       local t = ns.mapping.SafeDeserializeCBOR(str)
       if type(t) ~= "table" then return end
       ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.reservesListShare, t, channel, sender)
     end,
     [currentUsage.reservesListRequest] = function(configVersion, dbVersion, str, db, key, channel, sender) -- V
-      if configVersion > ns.config.configVersion or dbVersion > ns.config.currentDBVersion then return end
       if not ns.reserves or channel == "GUILD" then return end
       ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.reservesListRequest, str, channel, sender)
     end,
     [currentUsage.reservesVersionPing] = function(configVersion, dbVersion, str, db, key, channel, sender) -- W
-      if configVersion > ns.config.configVersion or dbVersion > ns.config.currentDBVersion then return end
       if not ns.reserves or channel == "GUILD" then return end
       ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.reservesVersionPing, true, channel, sender)
     end,
     [currentUsage.reservesVersionPong] = function(configVersion, dbVersion, str, db, key, channel, sender) -- X
-      if configVersion > ns.config.configVersion or dbVersion > ns.config.currentDBVersion then return end
       if not ns.reserves or channel == "GUILD" then return end
       local version, protocol, name = strsplit("^", str, 3)
       ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.reservesVersionPong, { version = version, protocol = tonumber(protocol) or 0, name = name }, channel, sender)
     end,
     [currentUsage.reservesAward] = function(configVersion, dbVersion, str, db, key, channel, sender) -- Y
-      if configVersion > ns.config.configVersion or dbVersion > ns.config.currentDBVersion then return end
       if not ns.reserves or channel ~= "GUILD" then return end
       local t = ns.mapping.SafeDeserializeCBOR(str)
       if type(t) ~= "table" then return end
       ns.reserves.OnGuildAward(t, sender, key)
     end,
     [currentUsage.rollStart] = function(configVersion, dbVersion, str, db, key, channel, sender) -- Z
-      if configVersion > ns.config.configVersion or dbVersion > ns.config.currentDBVersion then return end
       if not ns.reserves or channel == "GUILD" then return end
       local id, itemId, seconds, itemLink = strsplit("^", str, 4)
       ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.rollStart, { id = id, itemId = tonumber(itemId), seconds = tonumber(seconds), itemLink = itemLink }, channel, sender)
     end,
     [currentUsage.rollChoice] = function(configVersion, dbVersion, str, db, key, channel, sender) -- a
-      if configVersion > ns.config.configVersion or dbVersion > ns.config.currentDBVersion then return end
       if not ns.reserves or channel == "GUILD" then return end
       local id, choice = strsplit("^", str, 2)
       ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.rollChoice, { id = id, choice = choice }, channel, sender)
