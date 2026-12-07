@@ -187,6 +187,17 @@ describe("raid list share", function()
     assert.same({ { msgType = "X", data = award, channel = "GUILD", sender = "Host Leader", sourceId = "6000-0A1B2C3D" } }, ns.received)
   end)
 
+  it("never hands an award to the guild data paths", function()
+    local ns = newAddon({ inGroup = true, inRaid = true })
+    local award = { id = "Player-6000-0B0B0B0B:1765313000:17078:1", itemId = 17078, winner = "Tamsin Vale" }
+    local payload = ns.mapping.GetMsgData(ns.enums.context.reservesAward, award)
+    assert.matches("^Y", payload)
+    local handler = ns.communication.msgHandlers.wowutilsS
+    handler("wowutilsS", ns.encodeMessage("A", payload, nil, true), "GUILD", "Someone Else") -- the cbor path
+    handler("wowutilsS", ns.encodeMessage("A", "~unknown@" .. payload), "GUILD", "Someone Else") -- the @ split
+    assert.same({}, ns.received)
+  end)
+
   it("keeps awards off group channels", function()
     local ns = newAddon({ inGroup = true, inRaid = true })
     ns.communication.msgHandlers.wowutilsS("wowutilsS", ns.encodeMessage("X", "{}"), "RAID", "Someone Else")

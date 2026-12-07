@@ -139,7 +139,9 @@ ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, s
     local dataString = private.prepString(compressedData, false)
     if not dataString then return end
     local dataType = dataString:sub(1, 1)
-    if ns.mapping.toRealData[dataType] then
+    if ns.mapping.IsReservesDataType(dataType) then
+      ns.Debug.print("dropping soft reserve data type '%s' in a '%s' message from '%s'", dataType, msgType, sender)
+    elseif ns.mapping.toRealData[dataType] then
       ns.mapping.toRealData[dataType](configVersion, dbVersion, dataString:sub(2), nil, id, channel, sender)
     elseif ns.debugMode then
       geterrorhandler()("No handler found for data type: " .. dataType)
@@ -168,7 +170,9 @@ ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, s
   if not dataString then return end
   for _, dataStr in pairs({ strsplit("@", dataString) }) do
     local dataType = dataStr:sub(1, 1)
-    if ns.mapping.toRealData[dataType] then
+    if ns.mapping.IsReservesDataType(dataType) then
+      ns.Debug.print("dropping soft reserve data type '%s' in a '%s' message from '%s'", dataType, msgType, sender)
+    elseif ns.mapping.toRealData[dataType] then
       ns.mapping.toRealData[dataType](configVersion, dbVersion, dataStr:sub(2), nil, fullGuid, channel, sender)
     else -- most likely a data type added in a newer version, don't throw at users who haven't updated yet
       ns.Debug.print("No handler found for data type: '%s'", dataType)

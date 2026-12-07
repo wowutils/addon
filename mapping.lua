@@ -1376,3 +1376,16 @@ ns.mapping.reservesDataTypes = {
   [ns.enums.addonMessagesTypes.rollStart] = currentUsage.rollStart,
   [ns.enums.addonMessagesTypes.rollChoice] = currentUsage.rollChoice,
 }
+do
+  local isReservesData = {}
+  for _, dataType in pairs(ns.mapping.reservesDataTypes) do
+    isReservesData[dataType] = true
+  end
+  ---True for the data types soft reserve messages carry. those only reach their parsers through their
+  ---own message types, with their size caps, never through the guild data paths
+  ---@param dataType string
+  ---@return boolean
+  function ns.mapping.IsReservesDataType(dataType)
+    return isReservesData[dataType] == true
+  end
+end
