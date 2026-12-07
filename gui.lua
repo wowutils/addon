@@ -1794,6 +1794,7 @@ end
 
 local ROLL_ROW_HEIGHT = 24
 local ROLL_LOOT_VISIBLE = 4 -- loot rows shown before that list scrolls, the rolls get the rest
+local ROLL_AWARDS_VISIBLE = 4 -- our award rows shown before that list scrolls
 local ROLL_TYPE_COLORS = { SR = COLORS.accent, MS = COLORS.text, OS = COLORS.muted }
 
 ---a small movable window in the shared look, with the detail window's header
@@ -1915,11 +1916,28 @@ local function CreateItemLine(parent, width)
   return holder
 end
 
+-- an undo is final, giving the item again writes a new award
+StaticPopupDialogs["WOWUTILS_UNDO_AWARD"] = {
+  text = "Take back %s from %s?\n\nThe raid is told, and the site takes it back too.",
+  button1 = YES,
+  button2 = CANCEL,
+  OnAccept = function(_, awardId)
+    local ok, message = ns.reserves.rolls.UndoAward(awardId)
+    if GUI.rollUndoResult then
+      GUI.rollUndoResult(ok, message)
+    end
+  end,
+  timeout = 0,
+  whileDead = true,
+  hideOnEscape = true,
+  preferredIndex = 3,
+}
+
 ---The host's window: the open loot window's items to start a roll from, the rolls in order with a flip
----and a give per roller, and a free award to the target.
+---and a give per roller, a free award to the target, and our awards on the list with an undo each.
 function GUI:CreateRollWindow()
   if self.rollFrame then return end
-  local frame = CreateSmallWindow("WowUtilsRollWindow", 440, 500, "Loot rolls")
+  local frame = CreateSmallWindow("WowUtilsRollWindow", 440, 620, "Loot rolls")
   frame:SetPoint("CENTER", UIParent, "CENTER", 260, 40)
   tinsert(UISpecialFrames, "WowUtilsRollWindow")
 
@@ -1960,9 +1978,21 @@ function GUI:CreateRollWindow()
   rollHeader:SetWordWrap(false)
   rollHeader:SetTextColor(unpack(COLORS.text))
 
+  local awardsHolder, awardsContent = CreateRollList(frame)
+  awardsHolder:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 7, 68)
+  awardsHolder:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -7, 68)
+  awardsHolder:SetHeight(ROLL_AWARDS_VISIBLE * (ROLL_ROW_HEIGHT + ROW_SPACING) + 10)
+
+  local awardsHeader = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  awardsHeader:SetPoint("BOTTOMLEFT", awardsHolder, "TOPLEFT", 3, 8)
+  awardsHeader:SetPoint("RIGHT", frame, "RIGHT", -10, 0)
+  awardsHeader:SetJustifyH("LEFT")
+  awardsHeader:SetWordWrap(false)
+  awardsHeader:SetTextColor(unpack(COLORS.text))
+
   local rollHolder, rollContent = CreateRollList(frame)
   rollHolder:SetPoint("TOPLEFT", lootHolder, "BOTTOMLEFT", 0, -30)
-  rollHolder:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -8, 68)
+  rollHolder:SetPoint("BOTTOMRIGHT", awardsHolder, "TOPRIGHT", 0, 28)
 
   local function SetupLootRow(row)
     row.name:SetPoint("RIGHT", row, "RIGHT", -72, 0)
@@ -1996,7 +2026,24 @@ function GUI:CreateRollWindow()
     row.flip:SetScript("OnClick", function() ns.reserves.rolls.FlipRoll(row.slug) end)
   end
 
-  local lootRows, rollRows = {}, {}
+  local function SetupAwardRow(row)
+    row.name:SetPoint("RIGHT", row, "RIGHT", -84, 0)
+    row.undo = CreateButton(row, "Undo", 56, 18)
+    row.undo:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+    row.undo:SetScript("OnClick", function()
+      StaticPopup_Show("WOWUTILS_UNDO_AWARD", row.link, row.winner, row.awardId)
+    end)
+    row.state = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.state:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+    row.state:SetTextColor(unpack(COLORS.muted))
+    row.state:SetText("Taken back")
+  end
+
+  self.rollUndoResult = function(ok, message)
+    SetStatus(status, message, ok and COLORS.accent or COLORS.warning)
+  end
+
+  local lootRows, rollRows, awardRows = {}, {}, {}
   local shownNote -- the auto assign note already in the status line
 
   local endButton = CreateButton(frame, "End roll", 80, 22)
@@ -2048,7 +2095,7 @@ function GUI:CreateRollWindow()
     for i, roll in ipairs(sorted) do
       local row = GetRollRow(rollRows, i, rollContent, SetupRollRow)
       row.slug = roll.slug
-      local given = session.awarded[roll.slug]
+      local given = rolls.IsGiven(roll.slug)
       local plus = plusOnes[roll.slug] or 0
       row.name:SetText(sformat("%s%s%s", roll.name, plus > 0 and ColorText(sformat(" +%d", plus), COLORS.muted) or "", given and " (given)" or ""))
       local typeColor = ROLL_TYPE_COLORS[roll.rollType] or COLORS.text
@@ -2062,6 +2109,25 @@ function GUI:CreateRollWindow()
     end
     rollContent:SetHeight(math.max(1, #sorted * (ROLL_ROW_HEIGHT + ROW_SPACING) + 4))
     endButton:SetEnabled(open and true or false)
+
+    local code = ns.reserves.GetActiveCode()
+    local awards = rolls.OwnAwards(code)
+    awardsHeader:SetText(code and sformat("Your awards on %s", code) or "Your awards without a list")
+    for _, row in ipairs(awardRows) do row:Hide() end
+    for i, award in ipairs(awards) do
+      local row = GetRollRow(awardRows, i, awardsContent, SetupAwardRow)
+      row.awardId = award.id
+      row.link = award.itemLink
+      row.winner = award.winner
+      row.name:SetText(sformat("%s to %s", award.itemLink, award.winner))
+      ApplyRowStyle(row, nil, i)
+      -- taken back rows stay, dimmed, so the list still shows what happened
+      row.undo:SetShown(not award.undone)
+      row.state:SetShown(award.undone ~= nil)
+      row:SetAlpha(award.undone and 0.5 or 1)
+      row:Show()
+    end
+    awardsContent:SetHeight(math.max(1, #awards * (ROLL_ROW_HEIGHT + ROW_SPACING) + 4))
 
     local note = rolls.GetAutoAssignNote()
     if note and note.id ~= shownNote then
@@ -2747,7 +2813,7 @@ end
 SLASH_WOWUTILS1 = "/wowutils"
 SLASH_WOWUTILS2 = "/wu"
 SlashCmdList.WOWUTILS = function(msg)
-  -- "/wu sr ..." is soft reserves (missing, versions, share, roll, free, results), anything else toggles the window
+  -- "/wu sr ..." is soft reserves (missing, versions, share, roll, free, results, undo), anything else toggles the window
   local command, rest = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
   if command and command:lower() == "sr" and ns.reserves then
     ns.reserves.SlashCommand(rest)
