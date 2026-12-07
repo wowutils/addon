@@ -111,7 +111,9 @@ end
 
 ---@class wowutilsLocalData
 ---@field lootWindows table<string, wowutilsLocalData_lootWindowData>
----@field reserves wowutils_reservesStore soft reserves, forever only
+---@field reserves wowutils_reservesStore soft reserve lists and their log, forever only
+---@field awards table<string, wowutils_award> keyed by award id, forever only
+---@field presence table<string, wowutils_presence> raid members per list code, forever only
 
 ---@class wowutilsLocalData_lootWindowData
 ---@field seen number
@@ -417,26 +419,28 @@ if ns.IsForever then
     localData.reserves = {}
   end
   local reserves = localData.reserves
-  -- test builds before 1.0.12 kept these at the top of localData
-  for oldKey, newKey in pairs({ awards = "awards", presence = "presence", softresLog = "log" }) do
-    if localData[oldKey] then
-      if not reserves[newKey] then
-        reserves[newKey] = localData[oldKey]
-      end
-      localData[oldKey] = nil
-    end
-  end
   if not reserves.lists then -- added on 1.0.12
     reserves.lists = {}
   end
-  if not reserves.awards then -- added on 1.0.12
-    reserves.awards = {}
-  end
-  if not reserves.presence then -- added on 1.0.12, who was in the raid per list code
-    reserves.presence = {}
-  end
   if not reserves.log then -- added on 1.0.12, what the reserve code detected and did, /wu sr log
     reserves.log = {}
+  end
+  -- test builds before 1.0.12 kept the log at the top of localData
+  if localData.softresLog then
+    for _, line in ipairs(localData.softresLog) do
+      table.insert(reserves.log, line)
+    end
+    while #reserves.log > ns.config.reservesLogSize do
+      table.remove(reserves.log, 1)
+    end
+    localData.softresLog = nil
+  end
+  -- awards and presence stay top level, the desktop app reads them there
+  if not localData.awards then -- added on 1.0.12
+    localData.awards = {}
+  end
+  if not localData.presence then -- added on 1.0.12, who was in the raid per list code
+    localData.presence = {}
   end
 end
 ---@type wowutils_ownChar|wowutils_ownChar_forever
@@ -1006,11 +1010,11 @@ do
       WowUtilsDB.localData.lootWindows[k] = nil
     end
     -- awards wait for the bridge (or a results paste) far longer than loot windows do
-    local prunedAwards = ns.reservesFormat.PruneAwards(WowUtilsDB.localData.reserves.awards, GetServerTime())
+    local prunedAwards = ns.reservesFormat.PruneAwards(WowUtilsDB.localData.awards, GetServerTime())
     if prunedAwards > 0 then
       ns.Debug.print("removed %s award(s) older than 30 days", prunedAwards)
     end
-    local prunedPresence = ns.reservesFormat.PrunePresence(WowUtilsDB.localData.reserves.presence, GetServerTime())
+    local prunedPresence = ns.reservesFormat.PrunePresence(WowUtilsDB.localData.presence, GetServerTime())
     if prunedPresence > 0 then
       ns.Debug.print("removed %s presence record(s) older than 30 days", prunedPresence)
     end

@@ -21,8 +21,6 @@ local types = ns.enums.addonMessagesTypes
 ---@class wowutils_reservesStore
 ---@field lists table<string, wowutils_reserveList> code -> list
 ---@field active wowutils_reserveActive?
----@field awards table<string, wowutils_award> keyed by award id
----@field presence table<string, wowutils_presence> raid members per list code
 ---@field log string[] the last lines of ns.reserves.Log
 
 ---@return wowutils_reservesStore
@@ -33,7 +31,6 @@ end
 --#region log
 -- the saved copy goes once the Forever loot APIs are confirmed in game. until then a real raid leaves a
 -- trace without debug mode, /wu sr log shows it
-local logSize = 200
 ---A line for the saved log, also printed in debug mode. Arguments are formatted like Debug.print.
 ---@param str string
 function ns.reserves.Log(str, ...)
@@ -46,7 +43,7 @@ function ns.reserves.Log(str, ...)
   if not ok then text = str end
   local log = private.store().log
   tinsert(log, sformat("%s %s", date("%m-%d %H:%M:%S"), text))
-  while #log > logSize do
+  while #log > ns.config.reservesLogSize do
     table.remove(log, 1)
   end
   ns.Debug.print("reserves: %s", text)

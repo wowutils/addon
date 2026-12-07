@@ -32,7 +32,7 @@ local function newAddon(opts)
   ns.gui = {
     ShowDetail = function(_, title, body) ns.shownDetail = { title = title, body = body } end,
   }
-  _G.WowUtilsDB = { localData = { reserves = { lists = {}, awards = {}, presence = {}, log = {} } } }
+  _G.WowUtilsDB = { localData = { reserves = { lists = {}, log = {} }, awards = {}, presence = {} } }
   ns.tooltipHooks = {}
   _G.TooltipDataProcessor = {
     AddTooltipPostCall = function(dataType, fn) table.insert(ns.tooltipHooks, fn) end,

@@ -316,6 +316,7 @@ function WowStub.newNs()
       awardKeepTime = 30 * 24 * 60 * 60,
       listKeepTime = 30 * 24 * 60 * 60,
       rollChoiceGrace = 5,
+      reservesLogSize = 200,
     },
   }
 end

@@ -41,11 +41,6 @@ function ns.reserves.rolls.GetLootItems() return lootItems end
 ---@return table<number, boolean>
 function ns.reserves.rolls.GetGivenSlots() return givenSlots end
 
----@return wowutils_reservesStore
-function private.store()
-  return WowUtilsDB.localData.reserves
-end
-
 function private.refresh()
   if ns.gui and ns.gui.OnRollChanged then ns.gui:OnRollChanged() end
 end
@@ -123,7 +118,7 @@ end
 function private.recordPresence()
   local code = ns.reserves.GetActiveCode()
   if not code then return end
-  ns.reservesFormat.AddPresence(private.store().presence, code, ns.reserves.RosterNames(), GetServerTime())
+  ns.reservesFormat.AddPresence(WowUtilsDB.localData.presence, code, ns.reserves.RosterNames(), GetServerTime())
 end
 
 ---Opens a roll for an item, for the raid's buttons and /roll.
@@ -345,7 +340,7 @@ end
 ---@return wowutils_award?
 ---@return string? message for the host
 function private.award(winner, winnerUnit, rollType, roll, itemId, itemLink, bonus)
-  local awards = private.store().awards
+  local awards = WowUtilsDB.localData.awards
   local at = GetServerTime()
   -- the same check every guildmate runs on it, so we never write what they would refuse
   local award, err = ns.reservesFormat.ParseAward({
@@ -442,7 +437,7 @@ function ns.reserves.OnGuildAward(raw, sender, sourceId)
   else
     logOnce("awardNameCheck:unknown:" .. guid, "award name check skipped: the client doesn't know %s yet, the sender is '%s'", guid, sender)
   end
-  local stored, reason, evicted = ns.reservesFormat.StoreHeardAward(private.store().awards, award, heardFrom, GetServerTime())
+  local stored, reason, evicted = ns.reservesFormat.StoreHeardAward(WowUtilsDB.localData.awards, award, heardFrom, GetServerTime())
   if stored then
     log("stored award %s from '%s'%s", award.id, sender, evicted and sformat(", %s made room", evicted) or "")
   elseif reason ~= "already stored" then
@@ -496,9 +491,9 @@ end
 ---@return string str
 ---@return number count awards in it
 function ns.reserves.rolls.ResultsString(code)
-  local store = private.store()
-  local awards = ns.reservesFormat.SelectAwards(store.awards, ns.me.guid, code, GetServerTime() - ns.reservesFormat.activeKeepTime)
-  local results = ns.reservesFormat.BuildResults(awards, code, code and store.presence[code] or nil)
+  local localData = WowUtilsDB.localData
+  local awards = ns.reservesFormat.SelectAwards(localData.awards, ns.me.guid, code, GetServerTime() - ns.reservesFormat.activeKeepTime)
+  local results = ns.reservesFormat.BuildResults(awards, code, code and localData.presence[code] or nil)
   return ns.reservesFormat.EncodeResultsString(results), #awards
 end
 
