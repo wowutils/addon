@@ -685,6 +685,37 @@ local function CreateListPanel(parent, insetX, insetY)
   return scroll, content
 end
 
+---The popup windows' header: a bar with the accent line under it, the title and a close button.
+---@param frame Frame
+---@param titleText string
+---@return Texture header
+---@return FontString title
+---@return Button closeBtn
+local function CreateWindowHeader(frame, titleText)
+  local header = frame:CreateTexture(nil, "ARTWORK")
+  header:SetColorTexture(unpack(COLORS.header))
+  header:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
+  header:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -1, -1)
+  header:SetHeight(34)
+
+  local headerLine = frame:CreateTexture(nil, "OVERLAY")
+  headerLine:SetColorTexture(unpack(COLORS.accent))
+  headerLine:SetPoint("BOTTOMLEFT", header, "BOTTOMLEFT", 0, 0)
+  headerLine:SetPoint("BOTTOMRIGHT", header, "BOTTOMRIGHT", 0, 0)
+  headerLine:SetHeight(1)
+
+  local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  title:SetPoint("LEFT", header, "LEFT", 12, 0)
+  title:SetText(titleText)
+  title:SetTextColor(unpack(COLORS.text))
+
+  local closeBtn = CreateButton(frame, "X", 24, 22)
+  closeBtn:SetPoint("RIGHT", header, "RIGHT", -8, 0)
+  closeBtn:SetScript("OnClick", function() frame:Hide() end)
+
+  return header, title, closeBtn
+end
+
 function GUI:CreateDetailWindow()
   if self.detailFrame then
     return
@@ -706,26 +737,7 @@ function GUI:CreateDetailWindow()
   frame:SetBackdropColor(unpack(COLORS.windowSolid))
   frame:Hide()
 
-  local header = frame:CreateTexture(nil, "ARTWORK")
-  header:SetColorTexture(unpack(COLORS.header))
-  header:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
-  header:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -1, -1)
-  header:SetHeight(34)
-
-  local headerLine = frame:CreateTexture(nil, "OVERLAY")
-  headerLine:SetColorTexture(unpack(COLORS.accent))
-  headerLine:SetPoint("BOTTOMLEFT", header, "BOTTOMLEFT", 0, 0)
-  headerLine:SetPoint("BOTTOMRIGHT", header, "BOTTOMRIGHT", 0, 0)
-  headerLine:SetHeight(1)
-
-  local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  title:SetPoint("LEFT", header, "LEFT", 12, 0)
-  title:SetText("WowUtils")
-  title:SetTextColor(unpack(COLORS.text))
-
-  local closeBtn = CreateButton(frame, "X", 24, 22)
-  closeBtn:SetPoint("RIGHT", header, "RIGHT", -8, 0)
-  closeBtn:SetScript("OnClick", function() frame:Hide() end)
+  local header, title, closeBtn = CreateWindowHeader(frame, "WowUtils")
 
   local selectToggle = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
   selectToggle:SetSize(22, 22)
