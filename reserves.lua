@@ -531,7 +531,8 @@ do
   local heldKeepTime = 60
 
   ---Chat through ChatThrottleLib, so our lines queue behind the raid's other addons instead of
-  ---getting us disconnected. Alone there is no raid chat, the lines are printed for us only.
+  ---getting us disconnected. Alone there is no raid chat, the lines are printed for us only: that stands
+  ---in for raid chat on purpose, so a host can try everything out alone (/wu sr test).
   ---@param lines string[]
   ---@param chatType "RAID"|"PARTY"|"WHISPER"|nil
   ---@param target string?

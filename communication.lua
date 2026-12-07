@@ -51,8 +51,9 @@ local cborMessageTypes = {
   [ns.enums.addonMessagesTypes.reservesListShare] = true,
   [ns.enums.addonMessagesTypes.reservesAward] = true,
 }
--- an award goes to the guild instead, so every guildmate's file carries it to the bridge. 1.0.11 reads
--- it as cbor guild data of a type it doesn't know and drops it
+-- an award goes to the guild instead, so every guildmate's file carries it to the bridge. 1.0.11 has no
+-- parser for its data type and drops it, with an error popup in debug mode. it stays flagged as cbor:
+-- unflagged, 1.0.11 splits it on "@" and could hand binary fragments to its own parsers
 local awardType = ns.enums.addonMessagesTypes.reservesAward
 local maxAwardPayload = 2*1024
 local maxAwardData = 4*1024
