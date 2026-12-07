@@ -63,6 +63,11 @@ describe("name normalizer", function()
     assert.is_nil(ns.helpers.Forever_GetSlug("raid40"))
     assert.equals("me-self", ns.helpers.Forever_GetSlug())
   end)
+
+  it("keeps the slug a name always had, a space inside it included", function()
+    WowStub.units.target = { "Tamsin", "van Vale" }
+    assert.equals("tamsin-van vale", ns.helpers.Forever_GetSlug("target"))
+  end)
 end)
 
 describe("data.lua reserves", function()

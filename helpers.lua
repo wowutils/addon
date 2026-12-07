@@ -497,11 +497,16 @@ function ns.helpers.Forever_FullName(unit)
   return ns.helpers.Forever_GetFullName(unit)
 end
 
----"name-surname", the first name alone when the client has no surname, nil for a unit it can't name
+---"name-surname", the first name alone when the client has no surname, nil for a unit it can't name.
+---keys stored droptimizer data and goes on the wire, so a name keeps the slug it always had: spaces
+---inside a name stay
 ---@param unit string?
 ---@return string?
 function ns.helpers.Forever_GetSlug(unit)
-  return ns.helpers.NormalizeCharacterName(ns.helpers.Forever_GetFullName(unit))
+  local firstName, lastName = UnitName(unit or "player")
+  if not firstName or firstName == UNKNOWNOBJECT then return nil end
+  if not lastName or lastName == "" then return firstName:lower() end
+  return (firstName .. "-" .. lastName):lower()
 end
 
 ---"Name Surname", the first name alone when the client has no surname, nil for a unit it can't name
