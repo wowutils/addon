@@ -1997,6 +1997,7 @@ function GUI:CreateRollWindow()
   end
 
   local lootRows, rollRows = {}, {}
+  local shownNote -- the auto assign note already in the status line
 
   local endButton = CreateButton(frame, "End roll", 80, 22)
   endButton:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 10, 10)
@@ -2061,6 +2062,12 @@ function GUI:CreateRollWindow()
     end
     rollContent:SetHeight(math.max(1, #sorted * (ROLL_ROW_HEIGHT + ROW_SPACING) + 4))
     endButton:SetEnabled(open and true or false)
+
+    local note = rolls.GetAutoAssignNote()
+    if note and note.id ~= shownNote then
+      shownNote = note.id
+      SetStatus(status, note.text, COLORS.accent)
+    end
   end
 
   -- the countdown runs until the roll has closed
@@ -2187,11 +2194,21 @@ function GUI:OnRollChanged()
   self:OnReservesChanged() -- an award changes the +1s the tab shows
 end
 
----The host's loot options: the roll order with +1s.
+---"Poor" to "Epic" in the item's quality color
+---@param quality number
+---@return string
+local function GetQualityText(quality)
+  local name = _G["ITEM_QUALITY" .. quality .. "_DESC"] or tostring(quality)
+  local color = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
+  return color and color.hex and sformat("%s%s|r", color.hex, name) or name
+end
+
+---The host's loot options: the roll order with +1s, and the auto assign rules with a row to add one.
 ---@param parent Frame
 ---@return fun() refresh
 function GUI:CreateLootOptions(parent)
   local plusOnes = WowUtilsDB.options.plusOnes
+  local autoAssign = WowUtilsDB.options.autoAssign
 
   local orderMainSpec = CreateCheckbox(parent, "Main spec rolls favour fewer +1s", function(checked)
     plusOnes.orderMainSpec = checked
@@ -2206,8 +2223,206 @@ function GUI:CreateLootOptions(parent)
   end)
   orderMainSpec:HookScript("OnLeave", GameTooltip_Hide)
 
-  local function Refresh()
+  local autoLabel = CreateOptionLabel(parent, "Auto assign")
+  autoLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 12, -46)
+
+  local enabled = CreateCheckbox(parent, "Give matching loot by these rules when you are the master looter", function(checked)
+    autoAssign.enabled = checked
+  end)
+  enabled:SetPoint("TOPLEFT", autoLabel, "BOTTOMLEFT", -4, -4)
+  enabled:HookScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText("Auto assign", 1, 1, 1)
+    GameTooltip:AddLine("As the loot window opens, items a rule matches go straight to that player, with no roll. Never given this way: reserved items, epics while a list is active, and anything above uncommon by a quality rule without an active list.", nil, nil, nil, true)
+    GameTooltip:Show()
+  end)
+  enabled:HookScript("OnLeave", GameTooltip_Hide)
+
+  -- the add row: what to match, the quality or item id, who gets it
+  local addMatch, addQuality = "quality", 0
+
+  local qualityOptions = {}
+  for quality = 0, 4 do
+    tinsert(qualityOptions, { text = GetQualityText(quality), value = quality })
+  end
+
+  local itemBox = CreateFrame("EditBox", nil, parent, "BackdropTemplate")
+  itemBox:SetSize(110, 22)
+  itemBox:SetAutoFocus(false)
+  itemBox:SetNumeric(true)
+  itemBox:SetMaxLetters(9)
+  itemBox:SetFontObject(GameFontHighlightSmall)
+  itemBox:SetTextInsets(6, 6, 0, 0)
+  itemBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  ApplyFlatTheme(itemBox, COLORS.button)
+
+  local qualityDropdown = CreateDropdown(parent, 110, qualityOptions, function() return addQuality end, function(value)
+    addQuality = value
+  end)
+
+  local matchDropdown = CreateDropdown(parent, 90, {
+    { text = "Quality", value = "quality" },
+    { text = "Item id", value = "item" },
+  }, function() return addMatch end, function(value)
+    addMatch = value
+    qualityDropdown:SetShown(value == "quality")
+    itemBox:SetShown(value == "item")
+  end)
+  matchDropdown:SetPoint("TOPLEFT", enabled, "BOTTOMLEFT", 4, -10)
+  qualityDropdown:SetPoint("LEFT", matchDropdown, "RIGHT", 6, 0)
+  itemBox:SetPoint("LEFT", matchDropdown, "RIGHT", 6, 0)
+  itemBox:Hide()
+
+  local toLabel = CreateOptionLabel(parent, "to")
+  toLabel:SetPoint("LEFT", matchDropdown, "RIGHT", 126, 0)
+
+  local targetBox = CreateFrame("EditBox", nil, parent, "BackdropTemplate")
+  targetBox:SetSize(170, 22)
+  targetBox:SetPoint("LEFT", toLabel, "RIGHT", 8, 0)
+  targetBox:SetAutoFocus(false)
+  targetBox:SetMaxLetters(48)
+  targetBox:SetFontObject(GameFontHighlightSmall)
+  targetBox:SetTextInsets(6, 6, 0, 0)
+  targetBox:SetText(ns.me.name)
+  targetBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  ApplyFlatTheme(targetBox, COLORS.button)
+
+  local addButton = CreateButton(parent, "Add", 60, 22)
+  addButton:SetPoint("LEFT", targetBox, "RIGHT", 6, 0)
+
+  local status = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  status:SetPoint("LEFT", addButton, "RIGHT", 10, 0)
+  status:SetPoint("RIGHT", parent, "RIGHT", -12, 0)
+  status:SetJustifyH("LEFT")
+  status:SetWordWrap(false)
+
+  local body = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+  body:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -132)
+  body:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -8, 8)
+  ApplyPanelTheme(body)
+
+  local _, content = CreateListPanel(body, 2, 4)
+
+  local empty = body:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  empty:SetPoint("TOPLEFT", body, "TOPLEFT", 12, -10)
+  empty:SetTextColor(unpack(COLORS.muted))
+  empty:SetText("No rules yet. Greys to yourself is a good first one.")
+
+  local Refresh
+  local rows = {}
+
+  -- names of uncached items come in later, one refresh for a whole batch of them
+  local pendingItems, refreshQueued = {}, false
+  local function QueueRefresh()
+    if refreshQueued then return end
+    refreshQueued = true
+    C_Timer.After(0.2, function()
+      refreshQueued = false
+      if parent:IsVisible() then Refresh() end
+    end)
+  end
+
+  ---@param itemId number
+  ---@return string
+  local function GetItemText(itemId)
+    local link = select(2, C_Item.GetItemInfo(itemId))
+    if link then return link end
+    if not pendingItems[itemId] and C_Item.DoesItemExistByID(itemId) then
+      pendingItems[itemId] = true
+      Item:CreateFromItemID(itemId):ContinueOnItemLoad(function()
+        pendingItems[itemId] = nil
+        QueueRefresh()
+      end)
+    end
+    return sformat("item %d", itemId)
+  end
+
+  local function Add()
+    local ok, message = ns.reserves.rolls.AddAutoAssignRule({
+      match = addMatch,
+      quality = addMatch == "quality" and addQuality or nil,
+      itemId = addMatch == "item" and itemBox:GetNumber() or nil,
+      target = targetBox:GetText(),
+    })
+    SetStatus(status, message, not ok and COLORS.warning or nil)
+    if ok then
+      itemBox:SetText("")
+      itemBox:ClearFocus()
+      targetBox:ClearFocus()
+      Refresh()
+    end
+  end
+  addButton:SetScript("OnClick", Add)
+  itemBox:SetScript("OnEnterPressed", Add)
+  targetBox:SetScript("OnEnterPressed", Add)
+
+  Refresh = function()
     orderMainSpec:SetChecked(plusOnes.orderMainSpec)
+    enabled:SetChecked(autoAssign.enabled)
+
+    local rules = ns.reserves.rolls.GetAutoAssignRules()
+    for _, row in ipairs(rows) do row:Hide() end
+    empty:SetShown(#rules == 0)
+
+    for i, rule in ipairs(rules) do
+      local row = rows[i]
+      if not row then
+        row = CreateFrame("Frame", nil, content, "BackdropTemplate")
+        row:SetHeight(ROW_HEIGHT)
+        row:SetPoint("LEFT", content, "LEFT", 4, 0)
+        row:SetPoint("RIGHT", content, "RIGHT", -4, 0)
+        ApplyFlatTheme(row, COLORS.row, COLORS.border)
+        row:EnableMouse(true)
+
+        row.accent = row:CreateTexture(nil, "ARTWORK")
+        row.accent:SetPoint("TOPLEFT", row, "TOPLEFT", 1, -1)
+        row.accent:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 1, 1)
+        row.accent:SetWidth(3)
+
+        row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        row.name:SetPoint("LEFT", row, "LEFT", 12, 0)
+        row.name:SetJustifyH("LEFT")
+        row.name:SetWordWrap(false)
+
+        row.remove = CreateButton(row, REMOVE, 70, 20)
+        row.remove:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+        row.remove:SetScript("OnClick", function()
+          ns.reserves.rolls.RemoveAutoAssignRule(row.index)
+          SetStatus(status, nil)
+          Refresh()
+        end)
+
+        row.info = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        row.info:SetPoint("RIGHT", row.remove, "LEFT", -10, 0)
+        row.info:SetPoint("LEFT", row.name, "RIGHT", 10, 0)
+        row.info:SetJustifyH("RIGHT")
+        row.info:SetWordWrap(false)
+        row.info:SetTextColor(unpack(COLORS.muted))
+
+        row:SetScript("OnEnter", function(self)
+          self:SetBackdropColor(unpack(COLORS.rowHover))
+          if not self.itemId then return end
+          GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+          GameTooltip:SetHyperlink(sformat("item:%d", self.itemId))
+          GameTooltip:Show()
+        end)
+        row:SetScript("OnLeave", function(self)
+          self:SetBackdropColor(unpack(self.baseColor or COLORS.row))
+          GameTooltip_Hide()
+        end)
+        rows[i] = row
+      end
+
+      row.index = i
+      row.itemId = rule.itemId
+      row:SetPoint("TOP", content, "TOP", 0, -(i - 1) * (ROW_HEIGHT + ROW_SPACING) - 4)
+      ApplyRowStyle(row, nil, i)
+      row.name:SetText(rule.match == "quality" and sformat("Every %s item", GetQualityText(rule.quality)) or GetItemText(rule.itemId))
+      row.info:SetText(sformat("to %s", rule.target == "self" and "yourself" or rule.target))
+      row:Show()
+    end
+
+    content:SetHeight(math.max(1, #rules * (ROW_HEIGHT + ROW_SPACING) + 8))
   end
 
   return Refresh
