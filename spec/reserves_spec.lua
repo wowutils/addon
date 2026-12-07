@@ -443,7 +443,7 @@ describe("item tooltip", function()
   end)
 end)
 
-describe("saved log (R68)", function()
+describe("saved log", function()
   it("keeps what was detected without debug mode, the last 200 lines", function()
     local ns = newAddon({ inGroup = false })
     local log = WowUtilsDB.localData.reserves.log

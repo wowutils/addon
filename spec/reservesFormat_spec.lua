@@ -1,4 +1,4 @@
--- reservesFormat.lua and the name helpers, against the fixtures formats.md shows (F3, F4, F5).
+-- reservesFormat.lua and the name helpers, against the formats the website reads and writes.
 -- spec/fixtures/reserves-list.wul1.txt was written by node's zlib, the way the site will write it.
 
 local HOUR = 60 * 60
@@ -65,7 +65,7 @@ describe("name normalizer", function()
   end)
 end)
 
-describe("data.lua reserves (F3)", function()
+describe("data.lua reserves", function()
   local ns
   before_each(function() ns = newAddon() end)
 
@@ -125,7 +125,7 @@ describe("data.lua reserves (F3)", function()
   end)
 end)
 
-describe("WUL paste string (F5)", function()
+describe("WUL paste string", function()
   local ns
   before_each(function() ns = newAddon() end)
 
@@ -164,7 +164,7 @@ describe("WUL paste string (F5)", function()
   end)
 end)
 
-describe("active list (R50)", function()
+describe("active list", function()
   local ns, F
   local T = 1765310400
   before_each(function()
@@ -263,7 +263,7 @@ describe("drop announce", function()
   end)
 end)
 
-describe("award store prune (F4)", function()
+describe("award store prune", function()
   it("drops awards past 30 days and keeps the rest", function()
     local ns = newAddon()
     local now = 1765313000

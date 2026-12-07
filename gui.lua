@@ -2003,6 +2003,11 @@ function GUI:CreateRollWindow()
   freeButton:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -10, 10)
   freeButton:SetScript("OnClick", function()
     local target = ns.helpers.Forever_GetFullName("target")
+    -- the button names nobody itself, so the slash command's hint would only confuse here
+    if not target then
+      SetStatus(status, "Target the player to give it to first.", COLORS.warning)
+      return
+    end
     local ok, message = ns.reserves.rolls.AwardFree(target)
     if ok then
       SetStatus(status, message or sformat("Given to %s.", target), message and COLORS.warning or COLORS.accent)

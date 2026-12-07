@@ -1,6 +1,6 @@
 -- reservesRolls.lua as the client loads it on Forever, on top of reserves.lua, with the client API
 -- stubbed: roll lines read with RANDOM_ROLL_RESULT, the host's order and flip, what doesn't count,
--- awards (F4) with their guild broadcast, presence (F4b) and the WUR1: results string (F5).
+-- awards with their guild broadcast, presence and the WUR1: results string.
 
 local NOW = 1765313000
 
@@ -198,7 +198,7 @@ describe("roll order", function()
   end)
 end)
 
-describe("roll types (R49, R78) and the host's flip", function()
+describe("roll types and the host's flip", function()
   it("counts 1-100 as SR for a reserver and MS for anyone else, 1-99 as OS for anyone", function()
     local ns = hostInRaid()
     ns.reserves.rolls.StartRoll(drapeLink, 20)
@@ -288,7 +288,7 @@ describe("roll types (R49, R78) and the host's flip", function()
   end)
 end)
 
-describe("who reserved, for the missing list and the !sr answer (R79)", function()
+describe("who reserved, for the missing list and the !sr answer", function()
   local function itemText(itemId) return "[item " .. itemId .. "]" end
 
   it("counts a first name alone on the list for nobody when two members have that first name", function()
@@ -460,7 +460,7 @@ describe("the raider's buttons", function()
     assert.same({ "Bob Smith MS 85+0" }, order(host))
   end)
 
-  it("rolls 1-99 for OS, which the server's line says by itself (R78)", function()
+  it("rolls 1-99 for OS, which the server's line says by itself", function()
     local ns = raider("Rowzy", "Forsen")
     offer(ns)
     assert.is_true(ns.reserves.rolls.Pick("OS"))
@@ -484,8 +484,8 @@ describe("the raider's buttons", function()
   end)
 end)
 
-describe("awards (F4)", function()
-  it("writes the winner's award with the F4 shape and a lootMasterGuid:serverTime:itemId:counter id", function()
+describe("awards", function()
+  it("writes the winner's award in the website's shape, with a lootMasterGuid:serverTime:itemId:counter id", function()
     local ns = hostInRaid()
     ns.reserves.rolls.StartRoll(drapeLink, 20)
     roll(ns, "Tamsin Vale rolls 87 (1-100)")
@@ -608,7 +608,7 @@ describe("the roll window coming up", function()
   end)
 end)
 
-describe("award broadcast (R5, R77)", function()
+describe("award broadcast", function()
   local DAY = 24 * 60 * 60
   local function payload(ns, overrides)
     local award = {
@@ -755,7 +755,7 @@ describe("award broadcast (R5, R77)", function()
     assert.matches("the client names Player-6000-0B0B0B0B 'Tamsin' but the sender is 'Rowzy Forsen'", logText(), 1, true)
   end)
 
-  it("ignores awards that don't read as F4", function()
+  it("ignores awards that don't read as an award", function()
     local ns = newAddon()
     for _, bad in ipairs({
       { rollType = "NEED" },
@@ -771,7 +771,7 @@ describe("award broadcast (R5, R77)", function()
   end)
 end)
 
-describe("presence (F4b, R69)", function()
+describe("presence", function()
   it("keeps the union of everyone seen, with the first and last time", function()
     local ns = newAddon()
     local presence = {}
@@ -801,7 +801,7 @@ describe("presence (F4b, R69)", function()
   end)
 end)
 
-describe("WUR1 results string (F5)", function()
+describe("WUR1 results string", function()
   local thunderfury = "|cffff8000|Hitem:19019::::::::60:::::|h[Thunderfury]|h|r"
 
   local function expected(ns)
@@ -828,7 +828,7 @@ describe("WUR1 results string (F5)", function()
     for _, a in ipairs(want.awards) do WowUtilsDB.localData.reserves.awards[a.id] = a end
     award(ns, { id = "Player-6000-0A1B2C3D:1765313100:19019:1", listCode = "OTHER", itemId = 19019,
       itemLink = thunderfury, winner = "Bob Smith", rollType = "MS", roll = 3, at = 1765313100 })
-    -- another loot master's award on the same list, even one not marked as heard, stays out (R77)
+    -- another loot master's award on the same list, even one not marked as heard, stays out
     award(ns, { id = "Player-6000-0C0C0C0C:1765313100:19019:1", listCode = "K7Q2MX", itemId = 19019,
       itemLink = thunderfury, winner = "Bob Smith", rollType = "MS", roll = 3, at = 1765313100 })
     local heard = assert(ns.reservesFormat.ParseAward({ id = "Player-6000-0B0B0B0B:1765313100:19019:1", listCode = "K7Q2MX", itemId = 19019,
