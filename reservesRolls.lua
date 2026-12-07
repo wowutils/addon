@@ -738,6 +738,11 @@ function ns.reserves.rolls.ShowResults(arg)
     code = ns.reserves.GetActiveCode()
   end
   local str, count, undone = ns.reserves.rolls.ResultsString(code)
+  if not arg and not code and count == 0 and undone == 0 then
+    -- nothing active and nothing handed out without a list: an empty results string pastes as nothing
+    ns.print("No list is active. Pick one in the Reserves tab, or paste one from the site.")
+    return
+  end
   ns.reserves.Log("results string for '%s' with %d award(s), %d taken back", tostring(code), count, undone)
   ns.gui:ShowDetail(sformat("Results %s, %d award%s%s (tick Select text to copy)", code or "without a list", count, count == 1 and "" or "s",
     undone > 0 and sformat(", %d taken back", undone) or ""), str)

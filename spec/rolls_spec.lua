@@ -1269,6 +1269,18 @@ describe("WUR1 results string", function()
     assert.same({ ["Rowzy Forsen"] = NOW + 60, ["Bob Smith"] = false }, wired)
   end)
 
+  it("says no list is active instead of an empty string, and still writes awards made without one", function()
+    local ns = newAddon()
+    ns.reserves.SlashCommand("results")
+    assert.is_nil(ns.shownDetail)
+    assert.same({ "No list is active. Pick one in the Reserves tab, or paste one from the site." }, WowStub.printed)
+    local recent = award(ns, { id = "Player-6000-0A1B2C3D:1765312000:19019:1", itemId = 19019,
+      itemLink = thunderfury, winner = "Bob Smith", rollType = "FREE", at = NOW - 1000 })
+    ns.reserves.SlashCommand("results")
+    assert.matches("without a list, 1 award", ns.shownDetail.title, 1, true)
+    assert.same({ recent }, ns.reservesFormat.DecodeResultsString(ns.shownDetail.body).awards)
+  end)
+
   it("says so when the typed code isn't one, instead of using the active list", function()
     local ns = hostInRaid()
     ns.reserves.SlashCommand("results BAD|CODE")

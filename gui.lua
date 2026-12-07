@@ -1527,8 +1527,10 @@ function GUI:CreateReservesPanel(parent)
   local importButton = CreateButton(parent, "Import", 70, 22)
   importButton:SetPoint("LEFT", paste, "RIGHT", 6, 0)
 
+  -- its own row under the paste box, the panel's full width: the import, share and addon check messages
+  -- are whole sentences, and beside the Import button they got cut off
   status = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  status:SetPoint("LEFT", importButton, "RIGHT", 10, 0)
+  status:SetPoint("TOPLEFT", pasteLabel, "BOTTOMLEFT", 0, -12)
   status:SetPoint("RIGHT", parent, "RIGHT", -12, 0)
   status:SetJustifyH("LEFT")
   status:SetWordWrap(false)
@@ -1546,7 +1548,7 @@ function GUI:CreateReservesPanel(parent)
   paste:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 
   local body = CreateFrame("Frame", nil, parent, "BackdropTemplate")
-  body:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -76)
+  body:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -96)
   body:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -8, 8)
   ApplyPanelTheme(body)
 
