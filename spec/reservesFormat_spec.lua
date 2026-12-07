@@ -50,6 +50,19 @@ describe("name normalizer", function()
     assert.is_false(same("Tamsin", "Rowzy"))
     assert.is_false(same(nil, "Tamsin"))
   end)
+
+  it("names a unit with a surname, without one, and not at all when the client can't", function()
+    WowStub.units.target = { "Tamsin", "Vale" }
+    WowStub.units.focus = { "Tamsin", nil }
+    WowStub.units.mouseover = { UNKNOWNOBJECT, nil }
+    assert.equals("Tamsin Vale", ns.helpers.Forever_GetFullName("target"))
+    assert.equals("tamsin-vale", ns.helpers.Forever_GetSlug("target"))
+    assert.equals("Tamsin", ns.helpers.Forever_GetFullName("focus"))
+    assert.equals("tamsin", ns.helpers.Forever_GetSlug("focus"))
+    assert.is_nil(ns.helpers.Forever_GetSlug("mouseover"))
+    assert.is_nil(ns.helpers.Forever_GetSlug("raid40"))
+    assert.equals("me-self", ns.helpers.Forever_GetSlug())
+  end)
 end)
 
 describe("data.lua reserves (F3)", function()

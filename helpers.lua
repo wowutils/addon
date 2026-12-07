@@ -497,9 +497,11 @@ function ns.helpers.Forever_FullName(unit)
   return ns.helpers.Forever_GetFullName(unit)
 end
 
+---"name-surname", the first name alone when the client has no surname, nil for a unit it can't name
+---@param unit string?
+---@return string?
 function ns.helpers.Forever_GetSlug(unit)
-  local firstName, lastName = UnitName(unit or "player")
-  return (firstName .. "-" .. lastName):lower()
+  return ns.helpers.NormalizeCharacterName(ns.helpers.Forever_GetFullName(unit))
 end
 
 ---"Name Surname", the first name alone when the client has no surname, nil for a unit it can't name
