@@ -13,7 +13,7 @@ local function newAddon(opts)
     units = opts.units or { player = { "Me", "Self" } },
     secret = opts.secret,
   })
-  local ns = WowStub.load({}, { "enums.lua", "helpers.lua", "reservesFormat.lua" })
+  local ns = WowStub.load({}, { "enums.lua", "helpers.lua", "json.lua", "reservesFormat.lua" })
   ns.me = { name = "Me Self", guid = "Player-6000-0A1B2C3D", partialGuid = "6000-0A1B2C3D" }
   ns.events = { eventFrame = CreateFrame("Frame") }
   ns.DealAfterLoadingScreen = function() end
@@ -503,7 +503,7 @@ describe("awards (F4)", function()
     assert.equals("Player-6000-0A1B2C3D:1765313000:17078:2", second.id)
     assert.equals("MS", second.rollType)
     assert.same({ id, second.id }, { ns.awardsSent[1].id, ns.awardsSent[2].id })
-    assert.same(WowUtilsDB.localData.awards[id], ns.reservesFormat.ParseAward(ns.reservesFormat.DecodeJson(ns.awardsSent[1].payload)))
+    assert.same(WowUtilsDB.localData.awards[id], ns.reservesFormat.ParseAward(ns.json.Decode(ns.awardsSent[1].payload)))
     assert.same({ text = drapeLink .. " goes to Tamsin Vale (SR 87 +20)", chatType = "RAID" }, ns.chat[#ns.chat - 1])
   end)
 
@@ -612,7 +612,7 @@ describe("award broadcast (R5, R77)", function()
     if overrides and overrides.at and not overrides.id then
       award.id = string.format("Player-6000-0B0B0B0B:%d:17078:1", overrides.at)
     end
-    return ns.reservesFormat.EncodeJson(award)
+    return ns.json.Encode(award)
   end
 
   it("stores a guildmate's award by id once with who sent it, a repeat changes nothing", function()
@@ -798,7 +798,7 @@ describe("WUR1 results string (F5)", function()
   local thunderfury = "|cffff8000|Hitem:19019::::::::60:::::|h[Thunderfury]|h|r"
 
   local function expected(ns)
-    local raw = assert(ns.reservesFormat.DecodeJson(WowStub.readFile("spec/fixtures/reserves-results.json")))
+    local raw = assert(ns.json.Decode(WowStub.readFile("spec/fixtures/reserves-results.json")))
     local awards = {}
     for _, a in ipairs(raw.awards) do table.insert(awards, (assert(ns.reservesFormat.ParseAward(a)))) end
     return { v = 1, listCode = raw.listCode, awards = awards, present = raw.present }
@@ -875,7 +875,7 @@ describe("retail", function()
   it("never loads rolls, awards or presence", function()
     WowStub.reset()
     _G.WOW_PROJECT_ID = _G.WOW_PROJECT_MAINLINE
-    local ns = WowStub.load({}, { "enums.lua", "helpers.lua", "reservesFormat.lua" })
+    local ns = WowStub.load({}, { "enums.lua", "helpers.lua", "json.lua", "reservesFormat.lua" })
     ns.events = { eventFrame = CreateFrame("Frame") }
     WowStub.load(ns, { "reserves.lua", "reservesRolls.lua" })
     assert.is_nil(ns.reserves)

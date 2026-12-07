@@ -73,203 +73,7 @@ ns.reservesFormat = {
   maxPresenceMembers = 120, -- a 40 player raid swapping people over a night stays well below it
   rollChoiceGrace = 5, -- seconds a choice may arrive after the roll window closed, addon messages queue
 }
-local F = ns.reservesFormat
 local private = {}
-
---#region json
--- only what the formats need. null reads as nil, so an array holding a null gets a hole
-do
-  local escapes = { ['"'] = '"', ['\\'] = '\\', ['/'] = '/', b = '\b', f = '\f', n = '\n', r = '\r', t = '\t' }
-  local maxDepth = 32
-
-  local function fail(pos, what)
-    error(sformat("json: %s at %d", what, pos), 0)
-  end
-
-  local function skip(str, pos)
-    return (strfind(str, "[^ \t\r\n]", pos)) or #str + 1
-  end
-
-  local function toUtf8(n)
-    if n < 0x80 then return strchar(n) end
-    if n < 0x800 then return strchar(0xC0 + floor(n / 0x40), 0x80 + n % 0x40) end
-    if n < 0x10000 then return strchar(0xE0 + floor(n / 0x1000), 0x80 + floor(n / 0x40) % 0x40, 0x80 + n % 0x40) end
-    return strchar(0xF0 + floor(n / 0x40000), 0x80 + floor(n / 0x1000) % 0x40, 0x80 + floor(n / 0x40) % 0x40, 0x80 + n % 0x40)
-  end
-
-  ---@return string value
-  ---@return number nextPos
-  local function decodeString(str, pos) -- pos sits on the opening quote
-    local parts = {}
-    local i = pos + 1
-    while true do
-      local s = strfind(str, '["\\]', i)
-      if not s then fail(pos, "unterminated string") end
-      tinsert(parts, strsub(str, i, s - 1))
-      if strsub(str, s, s) == '"' then
-        return tconcat(parts), s + 1
-      end
-      local c = strsub(str, s + 1, s + 1)
-      if c == "u" then
-        local hex = strsub(str, s + 2, s + 5)
-        local n = hex:match("^%x%x%x%x$") and tonumber(hex, 16)
-        if not n then fail(s, "bad \\u escape") end
-        i = s + 6
-        -- a surrogate pair is one character spread over two escapes
-        if n >= 0xD800 and n <= 0xDBFF then
-          local lowHex = strsub(str, i, i + 1) == "\\u" and strsub(str, i + 2, i + 5)
-          local low = lowHex and lowHex:match("^%x%x%x%x$") and tonumber(lowHex, 16)
-          if low and low >= 0xDC00 and low <= 0xDFFF then
-            n = 0x10000 + (n - 0xD800) * 0x400 + (low - 0xDC00)
-            i = i + 6
-          else
-            n = 0xFFFD -- half a pair is no character, encoding it alone would be invalid utf-8
-          end
-        elseif n >= 0xDC00 and n <= 0xDFFF then
-          n = 0xFFFD
-        end
-        tinsert(parts, toUtf8(n))
-      elseif escapes[c] then
-        tinsert(parts, escapes[c])
-        i = s + 2
-      else
-        fail(s, "bad escape")
-      end
-    end
-  end
-
-  local decodeValue
-  function decodeValue(str, pos, depth)
-    if depth > maxDepth then fail(pos, "nested too deep") end
-    pos = skip(str, pos)
-    local c = strsub(str, pos, pos)
-    if c == "{" then
-      local t = {}
-      pos = skip(str, pos + 1)
-      if strsub(str, pos, pos) == "}" then return t, pos + 1 end
-      while true do
-        if strsub(str, pos, pos) ~= '"' then fail(pos, "expected a key") end
-        local key, value
-        key, pos = decodeString(str, pos)
-        pos = skip(str, pos)
-        if strsub(str, pos, pos) ~= ":" then fail(pos, "expected ':'") end
-        value, pos = decodeValue(str, pos + 1, depth + 1)
-        t[key] = value
-        pos = skip(str, pos)
-        c = strsub(str, pos, pos)
-        if c == "}" then return t, pos + 1 end
-        if c ~= "," then fail(pos, "expected ',' or '}'") end
-        pos = skip(str, pos + 1)
-      end
-    elseif c == "[" then
-      local t, n = {}, 0
-      pos = skip(str, pos + 1)
-      if strsub(str, pos, pos) == "]" then return t, pos + 1 end
-      while true do
-        local value
-        value, pos = decodeValue(str, pos, depth + 1)
-        n = n + 1
-        t[n] = value
-        pos = skip(str, pos)
-        c = strsub(str, pos, pos)
-        if c == "]" then return t, pos + 1 end
-        if c ~= "," then fail(pos, "expected ',' or ']'") end
-        pos = pos + 1
-      end
-    elseif c == '"' then
-      return decodeString(str, pos)
-    elseif strfind(str, "^true", pos) then
-      return true, pos + 4
-    elseif strfind(str, "^false", pos) then
-      return false, pos + 5
-    elseif strfind(str, "^null", pos) then
-      return nil, pos + 4
-    end
-    local s, e = strfind(str, "^-?%d+%.?%d*[eE]?[-+]?%d*", pos)
-    local n = s and tonumber(strsub(str, s, e))
-    if not n then fail(pos, "unexpected character") end
-    return n, e + 1
-  end
-
-  ---@param str string
-  ---@return any? value
-  ---@return string? err
-  function F.DecodeJson(str)
-    if type(str) ~= "string" then return nil, "json: not a string" end
-    local ok, value, pos = pcall(decodeValue, str, 1, 0)
-    if not ok then return nil, value end
-    if skip(str, pos) <= #str then return nil, sformat("json: trailing data at %d", pos) end
-    return value
-  end
-
-  local function encodeString(s)
-    return '"' .. s:gsub('[%c"\\]', function(ch)
-      if ch == '"' then return '\\"' end
-      if ch == '\\' then return '\\\\' end
-      if ch == '\n' then return '\\n' end
-      if ch == '\t' then return '\\t' end
-      if ch == '\r' then return '\\r' end
-      return sformat("\\u%04x", strbyte(ch))
-    end) .. '"'
-  end
-
-  local function isArray(t)
-    local n = #t
-    for k in pairs(t) do
-      if type(k) ~= "number" or k < 1 or k > n or k % 1 ~= 0 then return false end
-    end
-    return true
-  end
-
-  local encodeValue
-  function encodeValue(v, out)
-    local kind = type(v)
-    if kind == "nil" then
-      tinsert(out, "null")
-    elseif kind == "boolean" then
-      tinsert(out, v and "true" or "false")
-    elseif kind == "number" then
-      tinsert(out, (v % 1 == 0 and v > -2^53 and v < 2^53) and sformat("%d", v) or sformat("%.14g", v))
-    elseif kind == "string" then
-      tinsert(out, encodeString(v))
-    elseif kind == "table" then
-      if isArray(v) then -- an empty table goes out as [], every empty table in the formats is a list
-        tinsert(out, "[")
-        for i = 1, #v do
-          if i > 1 then tinsert(out, ",") end
-          encodeValue(v[i], out)
-        end
-        tinsert(out, "]")
-      else
-        -- sorted keys, so the same list always encodes to the same bytes (fingerprints rely on it)
-        local keys = {}
-        for k in pairs(v) do tinsert(keys, tostring(k)) end
-        table.sort(keys)
-        tinsert(out, "{")
-        for i, k in ipairs(keys) do
-          if i > 1 then tinsert(out, ",") end
-          tinsert(out, encodeString(k))
-          tinsert(out, ":")
-          local value = v[k]
-          if value == nil then value = v[tonumber(k)] end
-          encodeValue(value, out)
-        end
-        tinsert(out, "}")
-      end
-    else
-      error("json: can't encode a " .. kind, 0)
-    end
-  end
-
-  ---@param value any
-  ---@return string
-  function F.EncodeJson(value)
-    local out = {}
-    encodeValue(value, out)
-    return tconcat(out)
-  end
-end
---#endregion
 
 --#region list (F3)
 ---text that ends up in raid chat and tooltips. "|" starts a chat escape sequence and a broken one can
@@ -298,7 +102,7 @@ end
 
 ---@param value any
 ---@return string?
-function F.CleanCode(value)
+function ns.reservesFormat.CleanCode(value)
   if type(value) ~= "string" then return nil end
   -- codes travel in addon message payloads and chat, so keep them to plain characters
   if not value:match("^[%w_%-]+$") or #value > 32 then return nil end
@@ -318,9 +122,9 @@ end
 ---@return wowutils_reserveList? list
 ---@return string? err
 ---@return string? cut what the size limits dropped from an otherwise good list, for the log
-function F.ParseList(raw)
+function ns.reservesFormat.ParseList(raw)
   if type(raw) ~= "table" then return nil, "not a reserve list" end
-  local code = F.CleanCode(raw.code)
+  local code = ns.reservesFormat.CleanCode(raw.code)
   if not code then return nil, "the list has no code" end
   ---@type wowutils_reserveList
   local list = {
@@ -335,17 +139,17 @@ function F.ParseList(raw)
   }
   local cutEntries, cutItems, cutHard = 0, 0, 0
   if type(raw.entries) == "table" then
-    cutEntries = math.max(0, #raw.entries - F.maxEntries)
+    cutEntries = math.max(0, #raw.entries - ns.reservesFormat.maxEntries)
     for index, rawEntry in ipairs(raw.entries) do
-      if index > F.maxEntries then break end
+      if index > ns.reservesFormat.maxEntries then break end
       local name = type(rawEntry) == "table" and private.cleanText(rawEntry.name, 48)
       if name and ns.helpers.NormalizeCharacterName(name) then
         ---@type wowutils_reserveEntry
         local entry = { name = name, class = private.cleanClass(rawEntry.class), items = {} }
         if type(rawEntry.items) == "table" then
-          cutItems = cutItems + math.max(0, #rawEntry.items - F.maxItemsPerEntry)
+          cutItems = cutItems + math.max(0, #rawEntry.items - ns.reservesFormat.maxItemsPerEntry)
           for itemIndex, rawItem in ipairs(rawEntry.items) do
-            if itemIndex > F.maxItemsPerEntry then break end
+            if itemIndex > ns.reservesFormat.maxItemsPerEntry then break end
             local itemId = type(rawItem) == "table" and private.cleanInteger(rawItem.itemId)
             if itemId and itemId > 0 then
               tinsert(entry.items, { itemId = itemId, bonus = private.cleanInteger(rawItem.bonus) or 0 })
@@ -357,9 +161,9 @@ function F.ParseList(raw)
     end
   end
   if type(raw.hard) == "table" then
-    cutHard = math.max(0, #raw.hard - F.maxHard)
+    cutHard = math.max(0, #raw.hard - ns.reservesFormat.maxHard)
     for index, rawHard in ipairs(raw.hard) do
-      if index > F.maxHard then break end
+      if index > ns.reservesFormat.maxHard then break end
       local itemId = type(rawHard) == "table" and private.cleanInteger(rawHard.itemId)
       if itemId and itemId > 0 then
         tinsert(list.hard, {
@@ -379,7 +183,7 @@ end
 ---The list as the format writes it, without what only our copy carries (source, receivedAt).
 ---@param list wowutils_reserveList
 ---@return table
-function F.ToWire(list)
+function ns.reservesFormat.ToWire(list)
   local entries, hard = {}, {}
   for _, entry in ipairs(list.entries) do
     local items = {}
@@ -407,8 +211,8 @@ end
 ---holds the same copy doesn't ask for the list again. Not a security measure, anyone can compute it.
 ---@param list wowutils_reserveList
 ---@return string
-function F.Fingerprint(list)
-  local str = F.EncodeJson(F.ToWire(list))
+function ns.reservesFormat.Fingerprint(list)
+  local str = ns.json.Encode(ns.reservesFormat.ToWire(list))
   local a, b = 1, 0 -- adler-32 style, in plain arithmetic since bit ops are 32 bit only
   for i = 1, #str do
     a = (a + strbyte(str, i)) % 65521
@@ -424,27 +228,27 @@ end
 ---@param str string?
 ---@return wowutils_reserveList? list
 ---@return string? err shown to the player as is
-function F.DecodeListString(str)
+function ns.reservesFormat.DecodeListString(str)
   if type(str) ~= "string" then return nil, "Nothing to import." end
   str = str:gsub("%s+", "") -- strings get wrapped and padded when copied around
   local kind, version, body = str:match("^WU(%u)(%d+):(.*)$")
   if kind ~= "L" then return nil, "That isn't a WowUtils reserve list." end
   version = tonumber(version)
-  if version > F.listStringVersion then
+  if version > ns.reservesFormat.listStringVersion then
     return nil, "Update the WowUtils addon to import this list."
   end
-  if version < 1 or body == "" or #body > F.maxListBytes then return nil, "That reserve list string is damaged." end
+  if version < 1 or body == "" or #body > ns.reservesFormat.maxListBytes then return nil, "That reserve list string is damaged." end
   local ok, compressed = pcall(C_EncodingUtil.DecodeBase64, body)
   if not ok or type(compressed) ~= "string" or compressed == "" then
     return nil, "That reserve list string is damaged."
   end
   local json
   ok, json = pcall(C_EncodingUtil.DecompressString, compressed, Enum.CompressionMethod.Zlib)
-  if not ok or type(json) ~= "string" or #json > F.maxListBytes then
+  if not ok or type(json) ~= "string" or #json > ns.reservesFormat.maxListBytes then
     return nil, "That reserve list string is damaged."
   end
-  local raw = F.DecodeJson(json)
-  local list, err, cut = F.ParseList(raw)
+  local raw = ns.json.Decode(json)
+  local list, err, cut = ns.reservesFormat.ParseList(raw)
   if not list then
     return nil, sformat("That reserve list string is damaged (%s).", err or "unknown")
   end
@@ -453,9 +257,9 @@ end
 
 ---@param list wowutils_reserveList
 ---@return string
-function F.EncodeListString(list)
-  local compressed = C_EncodingUtil.CompressString(F.EncodeJson(F.ToWire(list)), Enum.CompressionMethod.Zlib)
-  return sformat("WUL%d:%s", F.listStringVersion, C_EncodingUtil.EncodeBase64(compressed))
+function ns.reservesFormat.EncodeListString(list)
+  local compressed = C_EncodingUtil.CompressString(ns.json.Encode(ns.reservesFormat.ToWire(list)), Enum.CompressionMethod.Zlib)
+  return sformat("WUL%d:%s", ns.reservesFormat.listStringVersion, C_EncodingUtil.EncodeBase64(compressed))
 end
 --#endregion
 
@@ -464,19 +268,19 @@ end
 -- AceComm splits it into chunks, so this only has to round trip a list
 ---@param list wowutils_reserveList
 ---@return string
-function F.EncodeListShare(list)
-  return F.EncodeJson(F.ToWire(list))
+function ns.reservesFormat.EncodeListShare(list)
+  return ns.json.Encode(ns.reservesFormat.ToWire(list))
 end
 
 ---@param payload string
 ---@return wowutils_reserveList? list
 ---@return string? err
 ---@return string? cut see ParseList
-function F.DecodeListShare(payload)
-  if type(payload) ~= "string" or #payload > F.maxListBytes then return nil, "list too large" end
-  local raw, err = F.DecodeJson(payload)
+function ns.reservesFormat.DecodeListShare(payload)
+  if type(payload) ~= "string" or #payload > ns.reservesFormat.maxListBytes then return nil, "list too large" end
+  local raw, err = ns.json.Decode(payload)
   if raw == nil then return nil, err end
-  return F.ParseList(raw)
+  return ns.reservesFormat.ParseList(raw)
 end
 --#endregion
 
@@ -486,11 +290,11 @@ end
 ---@param lists table<string, wowutils_reserveList>
 ---@param now number server time
 ---@return string? code
-function F.SelectDefaultCode(lists, now)
+function ns.reservesFormat.SelectDefaultCode(lists, now)
   local bestStarted, bestUpcoming
   for code, list in pairs(lists) do
     local startsAt = list.startsAt
-    if startsAt and now >= startsAt - F.windowLead and now <= startsAt + F.windowLength then
+    if startsAt and now >= startsAt - ns.reservesFormat.windowLead and now <= startsAt + ns.reservesFormat.windowLength then
       if startsAt <= now then
         local best = bestStarted and lists[bestStarted]
         if not best or startsAt > best.startsAt or (startsAt == best.startsAt and code < bestStarted) then
@@ -518,11 +322,11 @@ end
 ---@param lists table<string, wowutils_reserveList>
 ---@param now number server time
 ---@return string? code
-function F.ResolveActiveCode(active, lists, now)
-  if active and active.code and now - (active.at or 0) <= F.activeKeepTime then
+function ns.reservesFormat.ResolveActiveCode(active, lists, now)
+  if active and active.code and now - (active.at or 0) <= ns.reservesFormat.activeKeepTime then
     return active.code
   end
-  return F.SelectDefaultCode(lists, now)
+  return ns.reservesFormat.SelectDefaultCode(lists, now)
 end
 --#endregion
 
@@ -562,7 +366,7 @@ local emptyItem = { soft = {}, hard = {} }
 ---@param itemId number
 ---@return {name:string, class:string?, bonus:number}[] soft
 ---@return wowutils_reserveHard[] hard
-function F.GetItemReserves(list, itemId)
+function ns.reservesFormat.GetItemReserves(list, itemId)
   local data = private.getItemIndex(list)[itemId] or emptyItem
   return data.soft, data.hard
 end
@@ -572,17 +376,17 @@ end
 ---@param groupNames string[]? everyone in the group, see MatchesReserver. without it only the exact name counts
 ---@return {itemId:number, bonus:number}[] soft
 ---@return wowutils_reserveHard[] hard held for this character
-function F.GetNameReserves(list, name, groupNames)
+function ns.reservesFormat.GetNameReserves(list, name, groupNames)
   local soft, hard = {}, {}
   for _, entry in ipairs(list.entries) do
-    if F.MatchesReserver(entry.name, name, groupNames) then
+    if ns.reservesFormat.MatchesReserver(entry.name, name, groupNames) then
       for _, item in ipairs(entry.items) do
         tinsert(soft, item)
       end
     end
   end
   for _, h in ipairs(list.hard) do
-    if h["for"] and F.MatchesReserver(h["for"], name, groupNames) then
+    if h["for"] and ns.reservesFormat.MatchesReserver(h["for"], name, groupNames) then
       tinsert(hard, h)
     end
   end
@@ -594,12 +398,12 @@ end
 ---@param list wowutils_reserveList
 ---@param rosterNames string[]
 ---@return string[]
-function F.FindMissing(list, rosterNames)
+function ns.reservesFormat.FindMissing(list, rosterNames)
   local missing = {}
   for _, rosterName in ipairs(rosterNames) do
     local found = false
     for _, entry in ipairs(list.entries) do
-      if #entry.items > 0 and F.MatchesReserver(entry.name, rosterName, rosterNames) then
+      if #entry.items > 0 and ns.reservesFormat.MatchesReserver(entry.name, rosterName, rosterNames) then
         found = true
         break
       end
@@ -613,15 +417,15 @@ end
 --#endregion
 
 --#region chat text
-F.chatLineLength = 255 -- the server's limit for a chat message, item links count in full
+ns.reservesFormat.chatLineLength = 255 -- the server's limit for a chat message, item links count in full
 
 ---Packs parts into as few chat lines as fit, the first line starts with head.
 ---@param head string
 ---@param parts string[]
 ---@param maxLen number?
 ---@return string[]
-function F.PackChatLines(head, parts, maxLen)
-  maxLen = maxLen or F.chatLineLength
+function ns.reservesFormat.PackChatLines(head, parts, maxLen)
+  maxLen = maxLen or ns.reservesFormat.chatLineLength
   local lines = {}
   local current = head
   local currentHasParts = false
@@ -654,11 +458,11 @@ end
 ---@param itemText fun(itemId:number):string link or name for an item
 ---@param groupNames string[]? everyone in the group, see MatchesReserver
 ---@return string[] lines
-function F.BuildSrReply(list, name, itemText, groupNames)
+function ns.reservesFormat.BuildSrReply(list, name, itemText, groupNames)
   if not list then
     return { "No reserve list is active right now." }
   end
-  local soft, hard = F.GetNameReserves(list, name, groupNames)
+  local soft, hard = ns.reservesFormat.GetNameReserves(list, name, groupNames)
   if #soft == 0 and #hard == 0 then
     return { sformat("You have no reserves on %s.", list.code) }
   end
@@ -669,7 +473,7 @@ function F.BuildSrReply(list, name, itemText, groupNames)
   for _, h in ipairs(hard) do
     tinsert(parts, itemText(h.itemId) .. " (hard reserve)")
   end
-  return F.PackChatLines(sformat("Your reserves on %s: ", list.code), parts)
+  return ns.reservesFormat.PackChatLines(sformat("Your reserves on %s: ", list.code), parts)
 end
 
 ---Raid chat lines for a loot window: each reserved item once, with its reservers, and a hard
@@ -677,17 +481,17 @@ end
 ---@param list wowutils_reserveList
 ---@param items {itemId:number, itemLink:string}[] in window order
 ---@return string[] lines
-function F.BuildAnnounceLines(list, items)
+function ns.reservesFormat.BuildAnnounceLines(list, items)
   local lines = {}
   local seen = {}
   for _, item in ipairs(items) do
     if not seen[item.itemId] then
       seen[item.itemId] = true
-      local soft, hard = F.GetItemReserves(list, item.itemId)
+      local soft, hard = ns.reservesFormat.GetItemReserves(list, item.itemId)
       for _, h in ipairs(hard) do
         local text = sformat("%s hard reserve", item.itemLink)
         if h["for"] then text = sformat("%s for %s", text, h["for"]) end
-        if h.note and #text + 2 + #h.note <= F.chatLineLength then
+        if h.note and #text + 2 + #h.note <= ns.reservesFormat.chatLineLength then
           tinsert(lines, sformat("%s: %s", text, h.note))
         else -- a long item link plus a long note won't fit one message, the note follows on its own
           tinsert(lines, text)
@@ -699,7 +503,7 @@ function F.BuildAnnounceLines(list, items)
         for _, reserver in ipairs(soft) do
           tinsert(parts, reserver.name .. bonusText(reserver.bonus))
         end
-        for _, line in ipairs(F.PackChatLines(sformat("%s SR: ", item.itemLink), parts)) do
+        for _, line in ipairs(ns.reservesFormat.PackChatLines(sformat("%s SR: ", item.itemLink), parts)) do
           tinsert(lines, line)
         end
       end
@@ -714,8 +518,8 @@ end
 ---@param awards table<string, wowutils_award>
 ---@param now number server time
 ---@return number removed
-function F.PruneAwards(awards, now)
-  local threshold = now - F.awardKeepTime
+function ns.reservesFormat.PruneAwards(awards, now)
+  local threshold = now - ns.reservesFormat.awardKeepTime
   local toDelete = {}
   for id, award in pairs(awards) do
     if type(award) ~= "table" or type(award.at) ~= "number" or award.at < threshold then
@@ -735,8 +539,8 @@ end
 ---@param lists table<string, wowutils_reserveList>
 ---@param now number server time
 ---@return number removed
-function F.PruneLists(lists, now)
-  local threshold = now - F.listKeepTime
+function ns.reservesFormat.PruneLists(lists, now)
+  local threshold = now - ns.reservesFormat.listKeepTime
   local toDelete = {}
   for code, list in pairs(lists) do
     if type(list) ~= "table" or (list.source ~= "file" and (list.receivedAt or 0) < threshold) then
@@ -756,11 +560,11 @@ end
 ---@param data table the whole GetFullData() table
 ---@return wowutils_reserveList[]? lists nil when the envelope is newer than we know
 ---@return string[] problems one line per list that couldn't be read
-function F.ReadDataReserves(data)
+function ns.reservesFormat.ReadDataReserves(data)
   local problems = {}
   if type(data) ~= "table" then return {}, problems end
   local schemaVersion = tonumber(data.schemaVersion) or 0
-  if schemaVersion > F.dataSchemaVersion then
+  if schemaVersion > ns.reservesFormat.dataSchemaVersion then
     return nil, problems
   end
   local lists = {}
@@ -768,7 +572,7 @@ function F.ReadDataReserves(data)
     local reserves = type(group) == "table" and group.reserves
     if type(reserves) == "table" and type(reserves.lists) == "table" then
       for _, raw in ipairs(reserves.lists) do
-        local list, err, cut = F.ParseList(raw)
+        local list, err, cut = ns.reservesFormat.ParseList(raw)
         if list then
           tinsert(lists, list)
           if cut then tinsert(problems, sformat("group '%s': %s", tostring(group.groupId), cut)) end
@@ -788,16 +592,16 @@ end
 -- plain /roll would have counted as, so a forged message can't raise anyone.
 
 ---lower goes first: soft reserves, then main spec, then off spec
-F.rollTypeRank = { SR = 1, MS = 2, OS = 3 }
+ns.reservesFormat.rollTypeRank = { SR = 1, MS = 2, OS = 3 }
 ---what the host's flip turns a roll into, round the three types
-F.rollTypeFlip = { SR = "MS", MS = "OS", OS = "SR" }
+ns.reservesFormat.rollTypeFlip = { SR = "MS", MS = "OS", OS = "SR" }
 
 ---Reads the client's roll line format (RANDOM_ROLL_RESULT, "%s rolls %d (%d-%d)" on English clients)
 ---into a matcher. A two part Forever name has a space in it, so the name is whatever stands before the
 ---format's own text, never a single word. Translations may reorder the arguments with "%1$s" tokens.
 ---@param template any the client's global string
 ---@return (fun(text:string):string?, number?, number?, number?)? matcher name, roll, low, high
-function F.BuildRollMatcher(template)
+function ns.reservesFormat.BuildRollMatcher(template)
   if type(template) ~= "string" or template == "" then return nil end
   local parts, order = { "^" }, {}
   local pos, nextArg = 1, 1
@@ -859,7 +663,7 @@ end
 ---@param now number GetTime()
 ---@param seconds number
 ---@return wowutils_rollSession
-function F.NewRollSession(id, itemId, itemLink, now, seconds)
+function ns.reservesFormat.NewRollSession(id, itemId, itemLink, now, seconds)
   return { id = id, itemId = itemId, itemLink = itemLink, endsAt = now + seconds, rolls = {}, choices = {}, awarded = {} }
 end
 
@@ -869,7 +673,7 @@ end
 ---@param name string the member as the group knows them
 ---@param groupNames string[]? everyone in the group
 ---@return boolean
-function F.MatchesReserver(entryName, name, groupNames)
+function ns.reservesFormat.MatchesReserver(entryName, name, groupNames)
   local normalize = ns.helpers.NormalizeCharacterName
   local entrySlug, slug = normalize(entryName), normalize(name)
   if not (entrySlug and slug) then return false end
@@ -892,11 +696,11 @@ end
 ---@param groupNames string[]? everyone in the group, see MatchesReserver
 ---@return boolean reserved
 ---@return number bonus
-function F.ReserveBonus(list, itemId, name, groupNames)
+function ns.reservesFormat.ReserveBonus(list, itemId, name, groupNames)
   if not list then return false, 0 end
   local reserved, bonus = false, 0
-  for _, reserver in ipairs((F.GetItemReserves(list, itemId))) do
-    if F.MatchesReserver(reserver.name, name, groupNames) then
+  for _, reserver in ipairs((ns.reservesFormat.GetItemReserves(list, itemId))) do
+    if ns.reservesFormat.MatchesReserver(reserver.name, name, groupNames) then
       reserved = true
       bonus = math.max(bonus, reserver.bonus or 0)
     end
@@ -910,7 +714,7 @@ end
 ---@param choice "SR"|"MS"|"OS"|nil
 ---@param high number the roll's upper bound, 99 or 100
 ---@return "SR"|"MS"|"OS"
-function F.ClassifyRoll(reserved, choice, high)
+function ns.reservesFormat.ClassifyRoll(reserved, choice, high)
   if high == 99 or choice == "OS" then return "OS" end
   if choice == "MS" then return "MS" end
   return reserved and "SR" or "MS"
@@ -935,7 +739,7 @@ end
 ---@param groupNames string[]? everyone in the group, see MatchesReserver
 ---@return wowutils_roll? roll
 ---@return string? reason
-function F.AddRoll(session, list, name, roll, low, high, now, groupNames)
+function ns.reservesFormat.AddRoll(session, list, name, roll, low, high, now, groupNames)
   if now > session.endsAt then return nil, "outside the roll window" end
   if low ~= 1 or (high ~= 100 and high ~= 99) or roll < 1 or roll > high then
     return nil, sformat("out of range (%d, %d-%d)", roll, low, high)
@@ -943,10 +747,10 @@ function F.AddRoll(session, list, name, roll, low, high, now, groupNames)
   local slug = ns.helpers.NormalizeCharacterName(name)
   if not slug then return nil, "no name" end
   if session.rolls[slug] then return nil, "a second roll" end
-  local reserved, bonus = F.ReserveBonus(list, session.itemId, name, groupNames)
+  local reserved, bonus = ns.reservesFormat.ReserveBonus(list, session.itemId, name, groupNames)
   ---@type wowutils_roll
   local entry = { name = name, roll = roll, high = high, reserved = reserved, at = now, rollType = "MS", bonus = 0 }
-  private.setRollType(entry, F.ClassifyRoll(reserved, session.choices[slug], high), bonus)
+  private.setRollType(entry, ns.reservesFormat.ClassifyRoll(reserved, session.choices[slug], high), bonus)
   session.rolls[slug] = entry
   return entry
 end
@@ -961,17 +765,17 @@ end
 ---@param groupNames string[]? everyone in the group, see MatchesReserver
 ---@return boolean ok
 ---@return string? reason
-function F.SetChoice(session, list, name, choice, now, groupNames)
-  if not F.rollTypeRank[choice] then return false, "not a roll type" end
-  if now > session.endsAt + F.rollChoiceGrace then return false, "outside the roll window" end
+function ns.reservesFormat.SetChoice(session, list, name, choice, now, groupNames)
+  if not ns.reservesFormat.rollTypeRank[choice] then return false, "not a roll type" end
+  if now > session.endsAt + ns.reservesFormat.rollChoiceGrace then return false, "outside the roll window" end
   local slug = ns.helpers.NormalizeCharacterName(name)
   if not slug then return false, "no name" end
   if session.choices[slug] then return false, "already picked" end
   session.choices[slug] = choice
   local roll = session.rolls[slug]
   if roll and not roll.flipped then
-    local _, bonus = F.ReserveBonus(list, session.itemId, roll.name, groupNames)
-    private.setRollType(roll, F.ClassifyRoll(roll.reserved, choice, roll.high), bonus)
+    local _, bonus = ns.reservesFormat.ReserveBonus(list, session.itemId, roll.name, groupNames)
+    private.setRollType(roll, ns.reservesFormat.ClassifyRoll(roll.reserved, choice, roll.high), bonus)
   end
   return true
 end
@@ -983,34 +787,34 @@ end
 ---@param slug string
 ---@param groupNames string[]? everyone in the group, see MatchesReserver
 ---@return wowutils_roll? roll
-function F.FlipRoll(session, list, slug, groupNames)
+function ns.reservesFormat.FlipRoll(session, list, slug, groupNames)
   local roll = session.rolls[slug]
   if not roll then return nil end
-  local _, bonus = F.ReserveBonus(list, session.itemId, roll.name, groupNames)
-  private.setRollType(roll, F.rollTypeFlip[roll.rollType] or "MS", bonus)
+  local _, bonus = ns.reservesFormat.ReserveBonus(list, session.itemId, roll.name, groupNames)
+  private.setRollType(roll, ns.reservesFormat.rollTypeFlip[roll.rollType] or "MS", bonus)
   roll.flipped = true
   return roll
 end
 
 ---@param roll wowutils_roll
 ---@return number
-function F.RollTotal(roll)
+function ns.reservesFormat.RollTotal(roll)
   return roll.roll + (roll.bonus or 0)
 end
 
 ---Every roll, best first: SR before MS before OS, then the total with SR+, then the name.
 ---@param session wowutils_rollSession
 ---@return (wowutils_roll|{slug:string})[]
-function F.SortedRolls(session)
+function ns.reservesFormat.SortedRolls(session)
   local rolls = {}
   for slug, roll in pairs(session.rolls) do
     roll.slug = slug
     tinsert(rolls, roll)
   end
   table.sort(rolls, function(a, b)
-    local rankA, rankB = F.rollTypeRank[a.rollType], F.rollTypeRank[b.rollType]
+    local rankA, rankB = ns.reservesFormat.rollTypeRank[a.rollType], ns.reservesFormat.rollTypeRank[b.rollType]
     if rankA ~= rankB then return rankA < rankB end
-    local totalA, totalB = F.RollTotal(a), F.RollTotal(b)
+    local totalA, totalB = ns.reservesFormat.RollTotal(a), ns.reservesFormat.RollTotal(b)
     if totalA ~= totalB then return totalA > totalB end
     return a.slug < b.slug
   end)
@@ -1020,7 +824,7 @@ end
 ---"SR 87 +20" for chat and the roll window
 ---@param roll wowutils_roll
 ---@return string
-function F.RollText(roll)
+function ns.reservesFormat.RollText(roll)
   return sformat("%s %d%s", roll.rollType, roll.roll, bonusText(roll.bonus))
 end
 
@@ -1035,7 +839,7 @@ local itemLinkPattern = "^|c[^|]+|Hitem:(%d+)[^|]*|h%[[^|]*%]|h|r$"
 ---@param link any
 ---@param itemId number
 ---@return string?
-function F.CleanItemLink(link, itemId)
+function ns.reservesFormat.CleanItemLink(link, itemId)
   if type(link) ~= "string" or #link > 255 then return nil end
   local linkItemId = tonumber(link:match(itemLinkPattern))
   if linkItemId ~= itemId then return nil end
@@ -1049,7 +853,7 @@ end
 ---@param at number server time
 ---@param itemId number
 ---@return string
-function F.NewAwardId(awards, lootMasterGuid, at, itemId)
+function ns.reservesFormat.NewAwardId(awards, lootMasterGuid, at, itemId)
   local counter = 1
   while awards[sformat("%s:%d:%d:%d", lootMasterGuid, at, itemId, counter)] do
     counter = counter + 1
@@ -1061,7 +865,7 @@ end
 ---@param raw any
 ---@return wowutils_award? award
 ---@return string? err
-function F.ParseAward(raw)
+function ns.reservesFormat.ParseAward(raw)
   if type(raw) ~= "table" then return nil, "not an award" end
   local id = type(raw.id) == "string" and #raw.id <= 80 and raw.id or ""
   local guid, at, itemId = id:match(awardIdPattern)
@@ -1071,7 +875,7 @@ function F.ParseAward(raw)
   local rollType, roll = raw.rollType, raw.roll
   if rollType == "FREE" then
     if roll ~= nil then return nil, "a free award with a roll" end
-  elseif F.rollTypeRank[rollType] then
+  elseif ns.reservesFormat.rollTypeRank[rollType] then
     roll = private.cleanInteger(roll)
     if not roll or roll < 1 or roll > 100 then return nil, "bad roll" end
   else
@@ -1081,10 +885,10 @@ function F.ParseAward(raw)
   if not (winner and ns.helpers.NormalizeCharacterName(winner)) then return nil, "no winner" end
   local listCode
   if raw.listCode ~= nil then
-    listCode = F.CleanCode(raw.listCode)
+    listCode = ns.reservesFormat.CleanCode(raw.listCode)
     if not listCode then return nil, "bad list code" end
   end
-  local itemLink = F.CleanItemLink(raw.itemLink, itemId)
+  local itemLink = ns.reservesFormat.CleanItemLink(raw.itemLink, itemId)
   if not itemLink then return nil, "bad item link" end
   ---@type wowutils_award
   return {
@@ -1103,7 +907,7 @@ end
 ---The award as F4 writes it, without anything else a stored copy might carry.
 ---@param award wowutils_award
 ---@return table
-function F.AwardToWire(award)
+function ns.reservesFormat.AwardToWire(award)
   return {
     id = award.id,
     listCode = award.listCode,
@@ -1121,7 +925,7 @@ end
 ---@param awards table<string, wowutils_award>
 ---@param award wowutils_award
 ---@return boolean stored
-function F.StoreAward(awards, award)
+function ns.reservesFormat.StoreAward(awards, award)
   if awards[award.id] then return false end
   awards[award.id] = award
   return true
@@ -1161,13 +965,13 @@ end
 ---@return boolean stored
 ---@return string? reason why not
 ---@return string? evicted ids of the awards that made room, comma separated
-function F.StoreHeardAward(awards, award, heardFrom, now)
+function ns.reservesFormat.StoreHeardAward(awards, award, heardFrom, now)
   if awards[award.id] then return false, "already stored" end
   -- every reason starts with two words of its own, the log keys its lines on them
-  if award.at < now - F.awardKeepTime then
+  if award.at < now - ns.reservesFormat.awardKeepTime then
     return false, sformat("outside the 30 day window, its time %d", award.at)
   end
-  if award.at > now + F.heardFutureSlack then
+  if award.at > now + ns.reservesFormat.heardFutureSlack then
     return false, sformat("too far in the future, its time %d", award.at)
   end
   local prefix = award.id:match("^(.-):") .. ":"
@@ -1182,14 +986,14 @@ function F.StoreHeardAward(awards, award, heardFrom, now)
     tinsert(evicted, id)
     return nil
   end
-  local reason = makeRoom(F.maxHeardPerSender, "from this sender", function(_, kept) return kept.heardFrom == heardFrom end)
-    or makeRoom(F.maxHeardPerLootMaster, "from this loot master", function(id) return id:sub(1, #prefix) == prefix end)
+  local reason = makeRoom(ns.reservesFormat.maxHeardPerSender, "from this sender", function(_, kept) return kept.heardFrom == heardFrom end)
+    or makeRoom(ns.reservesFormat.maxHeardPerLootMaster, "from this loot master", function(id) return id:sub(1, #prefix) == prefix end)
   if reason then return false, reason end
   local count = 0
   for id in pairs(awards) do
     if not skip[id] then count = count + 1 end
   end
-  if count >= F.maxAwards then
+  if count >= ns.reservesFormat.maxAwards then
     -- the log's cap counts our own awards too, only heard ones make room
     local id, at = private.oldestHeard(awards, skip)
     if not id then return false, "the award log is full of our own awards" end
@@ -1210,7 +1014,7 @@ end
 ---@param listCode string?
 ---@param since number? server time, only for listCode nil
 ---@return wowutils_award[]
-function F.SelectAwards(awards, ownGuid, listCode, since)
+function ns.reservesFormat.SelectAwards(awards, ownGuid, listCode, since)
   local selected = {}
   local prefix = ownGuid .. ":"
   for id, award in pairs(awards) do
@@ -1239,7 +1043,7 @@ end
 ---@param names string[]
 ---@param now number server time
 ---@return wowutils_presence
-function F.AddPresence(presence, listCode, names, now)
+function ns.reservesFormat.AddPresence(presence, listCode, names, now)
   local record = presence[listCode]
   if type(record) ~= "table" or type(record.members) ~= "table" then
     record = { members = {}, first = now, last = now }
@@ -1251,7 +1055,7 @@ function F.AddPresence(presence, listCode, names, now)
   end
   for _, name in ipairs(names) do
     local slug = ns.helpers.NormalizeCharacterName(name)
-    if slug and not known[slug] and #record.members < F.maxPresenceMembers then
+    if slug and not known[slug] and #record.members < ns.reservesFormat.maxPresenceMembers then
       known[slug] = true
       tinsert(record.members, name)
     end
@@ -1265,8 +1069,8 @@ end
 ---@param presence table<string, wowutils_presence>
 ---@param now number server time
 ---@return number removed
-function F.PrunePresence(presence, now)
-  local threshold = now - F.awardKeepTime
+function ns.reservesFormat.PrunePresence(presence, now)
+  local threshold = now - ns.reservesFormat.awardKeepTime
   local toDelete = {}
   for code, record in pairs(presence) do
     if type(record) ~= "table" or type(record.last) ~= "number" or record.last < threshold then
@@ -1288,55 +1092,55 @@ end
 ---@param listCode string?
 ---@param presence wowutils_presence?
 ---@return table
-function F.BuildResults(awards, listCode, presence)
+function ns.reservesFormat.BuildResults(awards, listCode, presence)
   local wire = {}
   for _, award in ipairs(awards) do
-    tinsert(wire, F.AwardToWire(award))
+    tinsert(wire, ns.reservesFormat.AwardToWire(award))
   end
   local present
   if presence and type(presence.members) == "table" then
     present = {}
     for _, name in ipairs(presence.members) do tinsert(present, name) end
   end
-  return { v = F.resultsStringVersion, listCode = listCode, awards = wire, present = present }
+  return { v = ns.reservesFormat.resultsStringVersion, listCode = listCode, awards = wire, present = present }
 end
 
 ---Needs C_EncodingUtil, only call it after load.
 ---@param results table see BuildResults
 ---@return string
-function F.EncodeResultsString(results)
-  local compressed = C_EncodingUtil.CompressString(F.EncodeJson(results), Enum.CompressionMethod.Zlib)
-  return sformat("WUR%d:%s", F.resultsStringVersion, C_EncodingUtil.EncodeBase64(compressed))
+function ns.reservesFormat.EncodeResultsString(results)
+  local compressed = C_EncodingUtil.CompressString(ns.json.Encode(results), Enum.CompressionMethod.Zlib)
+  return sformat("WUR%d:%s", ns.reservesFormat.resultsStringVersion, C_EncodingUtil.EncodeBase64(compressed))
 end
 
 ---Reads a WUR<n>: results string. A newer version is refused whole (R3).
 ---@param str string?
 ---@return {v:number, listCode:string?, awards:wowutils_award[], present:string[]?}? results
 ---@return string? err
-function F.DecodeResultsString(str)
+function ns.reservesFormat.DecodeResultsString(str)
   if type(str) ~= "string" then return nil, "Nothing to read." end
   str = str:gsub("%s+", "")
   local kind, version, body = str:match("^WU(%u)(%d+):(.*)$")
   if kind ~= "R" then return nil, "That isn't a WowUtils results string." end
   version = tonumber(version)
-  if version > F.resultsStringVersion then
+  if version > ns.reservesFormat.resultsStringVersion then
     return nil, "Update the WowUtils addon to read these results."
   end
   local damaged = "That results string is damaged."
-  if version < 1 or body == "" or #body > F.maxResultsBytes then return nil, damaged end
+  if version < 1 or body == "" or #body > ns.reservesFormat.maxResultsBytes then return nil, damaged end
   local ok, compressed = pcall(C_EncodingUtil.DecodeBase64, body)
   if not ok or type(compressed) ~= "string" or compressed == "" then return nil, damaged end
   local json
   ok, json = pcall(C_EncodingUtil.DecompressString, compressed, Enum.CompressionMethod.Zlib)
-  if not ok or type(json) ~= "string" or #json > F.maxResultsBytes then return nil, damaged end
-  local raw = F.DecodeJson(json)
+  if not ok or type(json) ~= "string" or #json > ns.reservesFormat.maxResultsBytes then return nil, damaged end
+  local raw = ns.json.Decode(json)
   if type(raw) ~= "table" or type(raw.awards) ~= "table" then return nil, damaged end
-  if (tonumber(raw.v) or 0) > F.resultsStringVersion then
+  if (tonumber(raw.v) or 0) > ns.reservesFormat.resultsStringVersion then
     return nil, "Update the WowUtils addon to read these results."
   end
-  local results = { v = raw.v, listCode = raw.listCode ~= nil and F.CleanCode(raw.listCode) or nil, awards = {} }
+  local results = { v = raw.v, listCode = raw.listCode ~= nil and ns.reservesFormat.CleanCode(raw.listCode) or nil, awards = {} }
   for _, rawAward in ipairs(raw.awards) do
-    local award, err = F.ParseAward(rawAward)
+    local award, err = ns.reservesFormat.ParseAward(rawAward)
     if not award then return nil, sformat("%s (%s)", damaged, err) end
     tinsert(results.awards, award)
   end
@@ -1352,18 +1156,18 @@ end
 --#endregion
 
 --#region version check (R49)
-F.protocolVersion = 1 -- bumped when the raid messages change shape, 1.0.11 never answers at all
+ns.reservesFormat.protocolVersion = 1 -- bumped when the raid messages change shape, 1.0.11 never answers at all
 
 ---@param rosterNames string[]
 ---@param replies table<string, {version:string, protocol:number}> keyed by slug
 ---@return {name:string, status:"ok"|"old"|"none", version:string?}[] sorted, problems first
-function F.SummarizeVersions(rosterNames, replies)
+function ns.reservesFormat.SummarizeVersions(rosterNames, replies)
   local rows = {}
   for _, name in ipairs(rosterNames) do
     local reply = replies[ns.helpers.NormalizeCharacterName(name) or ""]
     local status = "none"
     if reply then
-      status = (tonumber(reply.protocol) or 0) >= F.protocolVersion and "ok" or "old"
+      status = (tonumber(reply.protocol) or 0) >= ns.reservesFormat.protocolVersion and "ok" or "old"
     end
     tinsert(rows, { name = name, status = status, version = reply and reply.version })
   end

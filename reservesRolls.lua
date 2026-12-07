@@ -15,7 +15,6 @@ local addon_name, ns = ...
 
 if not ns.IsForever then return end -- soft reserves are a Forever feature
 
-local F = ns.reservesFormat
 local shared = ns.reserves.internal
 local log, logOnce = ns.reserves.Log, ns.reserves.LogOnce
 local types = ns.enums.addonMessagesTypes
@@ -79,7 +78,7 @@ local matcher
 ---@return (fun(text:string):string?, number?, number?, number?)?
 function private.getMatcher()
   if matcher == nil then
-    matcher = F.BuildRollMatcher(_G.RANDOM_ROLL_RESULT) or false
+    matcher = ns.reservesFormat.BuildRollMatcher(_G.RANDOM_ROLL_RESULT) or false
     if matcher then
       log("roll lines read with RANDOM_ROLL_RESULT '%s'", _G.RANDOM_ROLL_RESULT)
     else
@@ -122,13 +121,13 @@ function private.onSystemMessage(text)
     logOnce(sformat("rollIgnored:%s:%s:stranger", session.id, name), "ignored a roll from '%s', not exactly one member of the group", name)
     return
   end
-  local entry, reason = F.AddRoll(session, ns.reserves.GetActiveList(), member, roll, low, high, GetTime(), shared.rosterNames())
+  local entry, reason = ns.reservesFormat.AddRoll(session, ns.reserves.GetActiveList(), member, roll, low, high, GetTime(), shared.rosterNames())
   if not entry then
     -- once per roll, roller and kind of reason, so someone spamming /roll can't flood the log
     logOnce(sformat("rollIgnored:%s:%s:%s", session.id, member, reason:match("^%S+")), "ignored a roll from '%s' on roll %s: %s", member, session.id, reason)
     return
   end
-  logOnce("rollCounted", "first roll counted: '%s' %s", member, F.RollText(entry))
+  logOnce("rollCounted", "first roll counted: '%s' %s", member, ns.reservesFormat.RollText(entry))
   private.refresh()
 end
 private.registerEvent("CHAT_MSG_SYSTEM", private.onSystemMessage)
@@ -139,7 +138,7 @@ private.registerEvent("CHAT_MSG_SYSTEM", private.onSystemMessage)
 function private.recordPresence()
   local code = ns.reserves.GetActiveCode()
   if not code then return end
-  F.AddPresence(WowUtilsDB.localData.presence, code, shared.rosterNames(), GetServerTime())
+  ns.reservesFormat.AddPresence(WowUtilsDB.localData.presence, code, shared.rosterNames(), GetServerTime())
 end
 
 ---Opens a roll for an item, for the raid's buttons and /roll.
@@ -155,7 +154,7 @@ function rolls.StartRoll(itemLink, seconds)
     return false, sformat("End the roll for %s first.", session.itemLink)
   end
   local itemId = type(itemLink) == "string" and tonumber(itemLink:match("|Hitem:(%d+)"))
-  if not (itemId and F.CleanItemLink(itemLink, itemId)) then
+  if not (itemId and ns.reservesFormat.CleanItemLink(itemLink, itemId)) then
     return false, "That isn't an item link."
   end
   if not private.getMatcher() then
@@ -164,7 +163,7 @@ function rolls.StartRoll(itemLink, seconds)
   seconds = private.clampSeconds(seconds)
   rollCounter = rollCounter + 1
   local id = sformat("%d-%d", GetServerTime(), rollCounter)
-  session = F.NewRollSession(id, itemId, itemLink, GetTime(), seconds)
+  session = ns.reservesFormat.NewRollSession(id, itemId, itemLink, GetTime(), seconds)
   private.recordPresence()
   log("roll %s opened for item %d, %d seconds", id, itemId, seconds)
   ns.communication.SendGroupMessage(types.rollStart, sformat("%s^%d^%d^%s", id, itemId, seconds, itemLink), { subKey = id })
@@ -178,7 +177,7 @@ end
 ---only then can the host give.
 ---@param thisSession wowutils_rollSession
 function private.scheduleClose(thisSession)
-  C_Timer.After(math.max(0, thisSession.endsAt - GetTime()) + F.rollChoiceGrace, function()
+  C_Timer.After(math.max(0, thisSession.endsAt - GetTime()) + ns.reservesFormat.rollChoiceGrace, function()
     if session == thisSession then private.closeRoll() end
   end)
 end
@@ -186,11 +185,11 @@ end
 function private.closeRoll()
   if not session or session.closed then return end
   session.closed = true
-  local sorted = F.SortedRolls(session)
+  local sorted = ns.reservesFormat.SortedRolls(session)
   log("roll %s closed with %d roll(s)", session.id, #sorted)
   if not next(session.awarded) then
     local top = sorted[1]
-    shared.sendChat({ top and sformat("Rolls closed for %s. Top: %s (%s)", session.itemLink, top.name, F.RollText(top))
+    shared.sendChat({ top and sformat("Rolls closed for %s. Top: %s (%s)", session.itemLink, top.name, ns.reservesFormat.RollText(top))
       or sformat("Rolls closed for %s, nobody rolled.", session.itemLink) }, shared.groupChatType())
   end
   private.refresh()
@@ -213,7 +212,7 @@ end
 ---@param slug string
 function rolls.FlipRoll(slug)
   if not session then return end
-  local roll = F.FlipRoll(session, ns.reserves.GetActiveList(), slug, shared.rosterNames())
+  local roll = ns.reservesFormat.FlipRoll(session, ns.reserves.GetActiveList(), slug, shared.rosterNames())
   if roll then
     log("host set '%s' to %s on roll %s", roll.name, roll.rollType, session.id)
     private.refresh()
@@ -228,7 +227,7 @@ shared.handlers[types.rollChoice] = function(data, sender)
     logOnce(sformat("choiceIgnored:%s:%s", session.id, sender), "ignored a pick from '%s', not exactly one member of the group", sender)
     return
   end
-  local ok, reason = F.SetChoice(session, ns.reserves.GetActiveList(), member, choice, GetTime(), shared.rosterNames())
+  local ok, reason = ns.reservesFormat.SetChoice(session, ns.reserves.GetActiveList(), member, choice, GetTime(), shared.rosterNames())
   if not ok then
     logOnce(sformat("choiceIgnored:%s:%s", session.id, member), "ignored '%s' from '%s' on roll %s: %s", tostring(choice), member, session.id, reason)
     return
@@ -246,11 +245,11 @@ shared.handlers[types.rollStart] = function(data, sender)
   end
   local id, itemId, seconds, itemLink = strsplit("^", data, 4)
   itemId = tonumber(itemId)
-  if not (id and id:match("^%d+%-%d+$") and itemId and tonumber(seconds) and F.CleanItemLink(itemLink, itemId)) then
+  if not (id and id:match("^%d+%-%d+$") and itemId and tonumber(seconds) and ns.reservesFormat.CleanItemLink(itemLink, itemId)) then
     logOnce("ignoredRoll:unreadable:" .. sender, "unreadable roll from '%s'", sender)
     return
   end
-  local reserved = F.ReserveBonus(ns.reserves.GetActiveList(), itemId, ns.me.name, shared.rosterNames())
+  local reserved = ns.reservesFormat.ReserveBonus(ns.reserves.GetActiveList(), itemId, ns.me.name, shared.rosterNames())
   offered = { id = id, itemId = itemId, itemLink = itemLink, endsAt = GetTime() + private.clampSeconds(seconds), reserved = reserved }
   logOnce("rollOffered", "first roll offered by '%s'", sender)
   if ns.gui and ns.gui.ShowRaiderRoll then ns.gui:ShowRaiderRoll() end
@@ -263,7 +262,7 @@ end
 ---@return boolean ok
 function rolls.Pick(choice)
   local roll = offered
-  if not roll or roll.picked or GetTime() > roll.endsAt or not F.rollTypeRank[choice] then return false end
+  if not roll or roll.picked or GetTime() > roll.endsAt or not ns.reservesFormat.rollTypeRank[choice] then return false end
   if choice == "SR" and not roll.reserved then return false end
   local randomRoll = shared.api("RandomRoll")
   if not randomRoll then
@@ -365,8 +364,8 @@ function private.award(winner, winnerUnit, rollType, roll, itemId, itemLink, bon
   local awards = WowUtilsDB.localData.awards
   local at = GetServerTime()
   -- the same check every guildmate runs on it, so we never write what they would refuse
-  local award, err = F.ParseAward({
-    id = F.NewAwardId(awards, ns.me.guid, at, itemId),
+  local award, err = ns.reservesFormat.ParseAward({
+    id = ns.reservesFormat.NewAwardId(awards, ns.me.guid, at, itemId),
     listCode = ns.reserves.GetActiveCode(),
     itemId = itemId,
     itemLink = itemLink,
@@ -380,9 +379,9 @@ function private.award(winner, winnerUnit, rollType, roll, itemId, itemLink, bon
     log("award of item %d to '%s' not written: %s", itemId, winner, err)
     return nil
   end
-  F.StoreAward(awards, award)
+  ns.reservesFormat.StoreAward(awards, award)
   private.recordPresence()
-  ns.communication.SendAward(award.id, F.EncodeJson(F.AwardToWire(award)))
+  ns.communication.SendAward(award.id, ns.json.Encode(ns.reservesFormat.AwardToWire(award)))
   log("awarded item %d to '%s' (%s), id %s", itemId, winner, rollType, award.id)
   local how = rollType == "FREE" and "free" or sformat("%s %d%s", rollType, roll, (bonus or 0) > 0 and sformat(" +%d", bonus) or "")
   shared.sendChat({ sformat("%s goes to %s (%s)", itemLink, winner, how) }, shared.groupChatType())
@@ -435,7 +434,7 @@ end
 ---@param sender string as CHAT_MSG_ADDON names them
 ---@param sourceId string? the partial GUID the message header names
 function ns.reserves.OnGuildAward(data, sender, sourceId)
-  local award, err = F.ParseAward((F.DecodeJson(data)))
+  local award, err = ns.reservesFormat.ParseAward((ns.json.Decode(data)))
   if not award then
     logOnce("ignoredAward:" .. sender, "ignored an award from '%s': %s", sender, err)
     return
@@ -460,7 +459,7 @@ function ns.reserves.OnGuildAward(data, sender, sourceId)
   else
     logOnce("awardNameCheck:unknown:" .. guid, "award name check skipped: the client doesn't know %s yet, the sender is '%s'", guid, sender)
   end
-  local stored, reason, evicted = F.StoreHeardAward(WowUtilsDB.localData.awards, award, heardFrom, GetServerTime())
+  local stored, reason, evicted = ns.reservesFormat.StoreHeardAward(WowUtilsDB.localData.awards, award, heardFrom, GetServerTime())
   if stored then
     log("stored award %s from '%s'%s", award.id, sender, evicted and sformat(", %s made room", evicted) or "")
   elseif reason ~= "already stored" then
@@ -481,7 +480,7 @@ function rolls.OnLootWindow(items)
     local itemId = tonumber(item.itemLink:match("item:(%d+)"))
     if itemId then
       tinsert(lootItems, { itemId = itemId, itemLink = item.itemLink, slot = item.slot, quality = item.quality })
-      local reserved = list and #(F.GetItemReserves(list, itemId)) > 0
+      local reserved = list and #(ns.reservesFormat.GetItemReserves(list, itemId)) > 0
       if reserved or (item.quality or 0) >= 4 then worthRolling = true end
       source = source or item.sourceGuid
     end
@@ -515,9 +514,9 @@ end)
 ---@return number count awards in it
 function rolls.ResultsString(code)
   local localData = WowUtilsDB.localData
-  local awards = F.SelectAwards(localData.awards, ns.me.guid, code, GetServerTime() - F.activeKeepTime)
-  local results = F.BuildResults(awards, code, code and localData.presence[code] or nil)
-  return F.EncodeResultsString(results), #awards
+  local awards = ns.reservesFormat.SelectAwards(localData.awards, ns.me.guid, code, GetServerTime() - ns.reservesFormat.activeKeepTime)
+  local results = ns.reservesFormat.BuildResults(awards, code, code and localData.presence[code] or nil)
+  return ns.reservesFormat.EncodeResultsString(results), #awards
 end
 
 ---"/wu sr results" for the active list, "/wu sr results CODE" for another, "/wu sr results none" for
@@ -528,7 +527,7 @@ function rolls.ShowResults(arg)
   if arg and arg:lower() == "none" then
     code = nil
   elseif arg then
-    code = F.CleanCode(arg)
+    code = ns.reservesFormat.CleanCode(arg)
     if not code then
       ns.print(sformat("'%s' isn't a list code.", arg))
       return

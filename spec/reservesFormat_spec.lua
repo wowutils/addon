@@ -6,11 +6,11 @@ local DAY = 24 * HOUR
 
 local function newAddon()
   WowStub.reset()
-  return WowStub.load({}, { "enums.lua", "helpers.lua", "reservesFormat.lua" })
+  return WowStub.load({}, { "enums.lua", "helpers.lua", "json.lua", "reservesFormat.lua" })
 end
 
 local function fixtureList(ns)
-  local raw = assert(ns.reservesFormat.DecodeJson(WowStub.readFile("spec/fixtures/reserves-list.json")))
+  local raw = assert(ns.json.Decode(WowStub.readFile("spec/fixtures/reserves-list.json")))
   return assert(ns.reservesFormat.ParseList(raw))
 end
 
@@ -271,7 +271,7 @@ end)
 describe("json and size limits", function()
   it("turns half a surrogate pair into the replacement character", function()
     local ns = newAddon()
-    local decode = ns.reservesFormat.DecodeJson
+    local decode = ns.json.Decode
     assert.equals("a\239\191\189b", decode('"a\\ud83db"'))
     assert.equals("\239\191\189", decode('"\\udc00"'))
     assert.equals("\240\159\152\128", decode('"\\ud83d\\ude00"'))

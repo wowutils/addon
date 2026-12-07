@@ -19,7 +19,6 @@ local addon_name, ns = ...
 
 if not ns.IsForever then return end -- soft reserves are a Forever feature
 
-local F = ns.reservesFormat
 local sformat, tinsert, tconcat = string.format, table.insert, table.concat
 local GetServerTime = GetServerTime
 
@@ -259,7 +258,7 @@ end
 ---@return string? code
 function ns.reserves.GetActiveCode()
   local store = private.store()
-  return F.ResolveActiveCode(store.active, store.lists, GetServerTime())
+  return ns.reservesFormat.ResolveActiveCode(store.active, store.lists, GetServerTime())
 end
 
 ---@return wowutils_reserveList?
@@ -286,7 +285,7 @@ end
 ---it no longer carries is dropped. Pasted and shared lists are left alone.
 ---@param data table GetFullData()
 function ns.reserves.ImportFromData(data)
-  local lists, problems = F.ReadDataReserves(data)
+  local lists, problems = ns.reservesFormat.ReadDataReserves(data)
   for _, problem in ipairs(problems) do
     log("skipped a list from the data file, %s", problem)
   end
@@ -314,7 +313,7 @@ end
 ---@return boolean ok
 ---@return string message shown to the player
 function ns.reserves.ImportString(str)
-  local list, err, cut = F.DecodeListString(str)
+  local list, err, cut = ns.reservesFormat.DecodeListString(str)
   if not list then
     return false, err or "That reserve list string is damaged."
   end
@@ -346,7 +345,7 @@ function private.broadcastActive()
   ns.communication.SendGroupMessage(types.reservesActive, function()
     local list = ns.reserves.GetActiveList()
     if not list then return nil end
-    return sformat("%s^%s", list.code, F.Fingerprint(list))
+    return sformat("%s^%s", list.code, ns.reservesFormat.Fingerprint(list))
   end)
 end
 
@@ -360,7 +359,7 @@ do
     lastShared[code] = GetTime()
     ns.communication.SendGroupMessage(types.reservesListShare, function()
       local list = private.store().lists[code]
-      return list and F.EncodeListShare(list) or nil
+      return list and ns.reservesFormat.EncodeListShare(list) or nil
     end, { subKey = code })
   end
 end
@@ -382,7 +381,7 @@ private.handlers = handlers -- reservesRolls.lua adds the roll types
 
 handlers[types.reservesActive] = function(data, sender)
   local rawCode, fingerprint = strsplit("^", data, 2)
-  local code = F.CleanCode(rawCode)
+  local code = ns.reservesFormat.CleanCode(rawCode)
   if not code then return end
   -- "ignored" lines are logged once per reason and sender, so someone spamming can't push the
   -- first raid's trace out of the 200 line log
@@ -397,7 +396,7 @@ handlers[types.reservesActive] = function(data, sender)
   local store = private.store()
   store.active = { code = code, at = GetServerTime(), by = sender }
   local list = store.lists[code]
-  if not list or (fingerprint and F.Fingerprint(list) ~= fingerprint) then
+  if not list or (fingerprint and ns.reservesFormat.Fingerprint(list) ~= fingerprint) then
     private.requestList(code)
   end
   log("following list '%s' from '%s'", code, sender)
@@ -417,7 +416,7 @@ handlers[types.reservesListShare] = function(data, sender)
     logOnce("ignoredShare:notHost:" .. sender, "ignored a list from '%s', we follow '%s'", sender, active.by)
     return
   end
-  local list, err, cut = F.DecodeListShare(data)
+  local list, err, cut = ns.reservesFormat.DecodeListShare(data)
   if not list then
     logOnce("ignoredShare:unreadable:" .. sender, "unreadable list from '%s': %s", sender, err)
     return
@@ -432,7 +431,7 @@ handlers[types.reservesListShare] = function(data, sender)
 end
 
 handlers[types.reservesListRequest] = function(data, sender)
-  local code = F.CleanCode(data)
+  local code = ns.reservesFormat.CleanCode(data)
   if not code or not ns.reserves.IsHost() then return end
   if ns.reserves.GetActiveCode() ~= code then return end
   if not private.resolveSender(sender) then return end
@@ -447,7 +446,7 @@ do
     if GetTime() - lastPong < 30 then return end
     lastPong = GetTime()
     ns.communication.SendGroupMessage(types.versionPong, function()
-      return sformat("%s^%d^%s", ns.version.versionStr, F.protocolVersion, ns.me.name)
+      return sformat("%s^%d^%s", ns.version.versionStr, ns.reservesFormat.protocolVersion, ns.me.name)
     end, { jitter = true })
   end
 end
@@ -490,11 +489,11 @@ do
         heard[slug] = nil -- clearing an existing key mid pairs() is fine
       end
     end
-    pending[ns.helpers.NormalizeCharacterName(ns.me.name)] = { version = ns.version.versionStr, protocol = F.protocolVersion }
+    pending[ns.helpers.NormalizeCharacterName(ns.me.name)] = { version = ns.version.versionStr, protocol = ns.reservesFormat.protocolVersion }
     ns.communication.SendGroupMessage(types.versionPing, "?")
     ns.print(sformat("Checking addon versions, results in %d seconds.", checkTime))
     C_Timer.After(checkTime, function()
-      local rows = F.SummarizeVersions(private.rosterNames(), pending or {})
+      local rows = ns.reservesFormat.SummarizeVersions(private.rosterNames(), pending or {})
       pending = nil
       ns.reserves.lastVersionCheck = { at = GetServerTime(), rows = rows }
       local behind = {}
@@ -610,7 +609,7 @@ do
         end
       end
     end
-    local lines = F.BuildAnnounceLines(list, fresh)
+    local lines = ns.reservesFormat.BuildAnnounceLines(list, fresh)
     if #lines == 0 then return end
     logOnce("announce", "announcing reserved drops (%d line(s))", #lines)
     private.sendChat(lines, private.groupChatType())
@@ -634,7 +633,7 @@ do
     if GetTime() - (lastAnswered[slug] or -cooldown) < cooldown then return end
     lastAnswered[slug] = GetTime()
     logOnce("whisper", "answering !sr from '%s'", sender)
-    private.sendChat(F.BuildSrReply(ns.reserves.GetActiveList(), sender, private.itemText, private.rosterNames()), "WHISPER", sender)
+    private.sendChat(ns.reservesFormat.BuildSrReply(ns.reserves.GetActiveList(), sender, private.itemText, private.rosterNames()), "WHISPER", sender)
   end
 end
 
@@ -645,12 +644,12 @@ function ns.reserves.PostMissing()
     ns.print("No reserve list is active.")
     return
   end
-  local missing = F.FindMissing(list, private.rosterNames())
+  local missing = ns.reservesFormat.FindMissing(list, private.rosterNames())
   if #missing == 0 then
     ns.print(sformat("Everyone in the group has a reserve on %s.", list.code))
     return
   end
-  private.sendChat(F.PackChatLines(sformat("No reserve yet on %s (%d): ", list.code, #missing), missing), private.groupChatType())
+  private.sendChat(ns.reservesFormat.PackChatLines(sformat("No reserve yet on %s (%d): ", list.code, #missing), missing), private.groupChatType())
 end
 --#endregion
 
@@ -661,7 +660,7 @@ function private.addTooltipLines(tooltip, itemId)
   if not itemId then return end
   local list = ns.reserves.GetActiveList()
   if not list then return end
-  local soft, hard = F.GetItemReserves(list, itemId)
+  local soft, hard = ns.reservesFormat.GetItemReserves(list, itemId)
   if #soft == 0 and #hard == 0 then return end
   logOnce("tooltip", "tooltip shows reserves for item %s", itemId)
   tooltip:AddLine(sformat("Soft reserves (%s)", list.code), 0.22, 0.70, 0.44)
@@ -731,7 +730,7 @@ end
 ns.DealAfterLoadingScreen("reservesStart", function()
   -- a reload mid raid: the host tells the raid again, a raider asks for a list it is missing
   local store = private.store()
-  F.PruneLists(store.lists, GetServerTime())
+  ns.reservesFormat.PruneLists(store.lists, GetServerTime())
   if not private.inGroup() then return end
   if ns.reserves.IsHost() then
     private.groupChanged()
@@ -765,7 +764,7 @@ function ns.reserves.SlashCommand(args)
   elseif command == "test" then
     -- the "!sr" answer for a name (default: us), printed instead of whispered
     local name = rest ~= "" and rest or ns.me.name
-    private.sendChat(F.BuildSrReply(ns.reserves.GetActiveList(), name, private.itemText, private.rosterNames()), nil)
+    private.sendChat(ns.reservesFormat.BuildSrReply(ns.reserves.GetActiveList(), name, private.itemText, private.rosterNames()), nil)
   elseif command == "log" then
     local lines = WowUtilsDB.localData.softresLog or {}
     ns.gui:ShowDetail("Soft reserve log", #lines > 0 and tconcat(lines, "\n") or "Nothing logged yet.")

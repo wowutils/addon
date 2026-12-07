@@ -11,7 +11,7 @@ local function newAddon(opts)
     aliases = opts.aliases,
     secret = opts.secret,
   })
-  local ns = WowStub.load({}, { "enums.lua", "helpers.lua", "reservesFormat.lua" })
+  local ns = WowStub.load({}, { "enums.lua", "helpers.lua", "json.lua", "reservesFormat.lua" })
   ns.debugMode = opts.debugMode
   ns.me = { name = "Me Self" }
   ns.events = { eventFrame = CreateFrame("Frame") }
@@ -55,7 +55,7 @@ local function newAddon(opts)
 end
 
 local function fixtureList(ns)
-  return assert(ns.reservesFormat.ParseList(assert(ns.reservesFormat.DecodeJson(WowStub.readFile("spec/fixtures/reserves-list.json")))))
+  return assert(ns.reservesFormat.ParseList(assert(ns.json.Decode(WowStub.readFile("spec/fixtures/reserves-list.json")))))
 end
 
 local function useFixture(ns, by)

@@ -4,7 +4,7 @@
 
 local function newAddon(opts)
   WowStub.reset(opts)
-  local ns = WowStub.load({}, { "enums.lua", "helpers.lua", "reservesFormat.lua" })
+  local ns = WowStub.load({}, { "enums.lua", "helpers.lua", "json.lua", "reservesFormat.lua" })
   ns.config = { currentDBVersion = 1, configVersion = 1 }
   ns.me = { guid = "Player-6000-0A1B2C3D", partialGuid = "6000-0A1B2C3D", name = "Me Self" }
   ns.hasDataAddon = false

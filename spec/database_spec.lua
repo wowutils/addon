@@ -7,7 +7,7 @@ local DAY = 24 * 60 * 60
 local function loadDatabase(retail, existing)
   WowStub.reset({ now = NOW })
   if retail then _G.WOW_PROJECT_ID = _G.WOW_PROJECT_MAINLINE end
-  local ns = WowStub.load({}, { "enums.lua", "helpers.lua", "reservesFormat.lua" })
+  local ns = WowStub.load({}, { "enums.lua", "helpers.lua", "json.lua", "reservesFormat.lua" })
   ns.print = function() end
   ns.Debug = { print = function() end }
   ns.config = { currentDBVersion = 1, configVersion = 1, droptimizerKeepTime = 14 * DAY }

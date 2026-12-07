@@ -15,6 +15,7 @@
 embeds.xml
 enums.lua
 helpers.lua
+json.lua
 reservesFormat.lua
 realms.lua [ExcludeLoadGameType camelot]
 config.lua
