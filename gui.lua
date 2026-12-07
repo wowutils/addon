@@ -1694,10 +1694,13 @@ function GUI:CreateReservesPanel(parent)
     local list = ns.reserves.GetActiveList()
     if list then
       local reservers = {}
+      local plusOnes = ns.reserves.rolls.PlusOnes(list.code)
       for _, entry in ipairs(list.entries) do
         local itemIds = {}
         for _, item in ipairs(entry.items) do tinsert(itemIds, item.itemId) end
-        tinsert(reservers, { name = entry.name, info = GetReservedText(entry), class = entry.class, itemIds = itemIds })
+        local plus = plusOnes[ns.helpers.NormalizeCharacterName(entry.name)] or 0
+        local name = plus > 0 and sformat("%s %s", entry.name, ColorText(sformat("+%d", plus), COLORS.muted)) or entry.name
+        tinsert(reservers, { name = name, info = GetReservedText(entry), class = entry.class, itemIds = itemIds })
       end
       tinsert(sections, { title = sformat("Reserves (%d)", #list.entries), info = GetListDetails(list), rows = reservers })
 
@@ -2031,7 +2034,7 @@ function GUI:CreateRollWindow()
     lootLabel:SetText(#loot > 0 and "In the loot window" or "Open the loot, or /wu sr roll [item]")
 
     local session = rolls.GetSession()
-    local sorted = session and ns.reservesFormat.SortedRolls(session) or {}
+    local sorted, plusOnes = rolls.SortedRolls()
     local open = session and GetTime() <= session.endsAt
     local canGive = rolls.CanGive()
     if session then
@@ -2045,7 +2048,8 @@ function GUI:CreateRollWindow()
       local row = GetRollRow(rollRows, i, rollContent, SetupRollRow)
       row.slug = roll.slug
       local given = session.awarded[roll.slug]
-      row.name:SetText(given and sformat("%s (given)", roll.name) or roll.name)
+      local plus = plusOnes[roll.slug] or 0
+      row.name:SetText(sformat("%s%s%s", roll.name, plus > 0 and ColorText(sformat(" +%d", plus), COLORS.muted) or "", given and " (given)" or ""))
       local typeColor = ROLL_TYPE_COLORS[roll.rollType] or COLORS.text
       row.roll:SetText(ns.reservesFormat.RollText(roll))
       row.roll:SetTextColor(unpack(typeColor))
@@ -2098,6 +2102,12 @@ function GUI:CreateRaiderRollWindow()
   status:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -10, 14)
   status:SetTextColor(unpack(COLORS.muted))
 
+  -- our own name with our +1s on the list, counted once per roll
+  local own = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  own:SetPoint("RIGHT", status, "LEFT", -10, 0)
+  own:SetTextColor(unpack(COLORS.text))
+  local ownFor
+
   local buttons = {}
   local previous
   for _, choice in ipairs({ "SR", "MS", "OS" }) do
@@ -2128,6 +2138,11 @@ function GUI:CreateRaiderRollWindow()
     if noticeFor ~= offered.id then
       noticeFor = offered.id
       SetStatus(notice, nil)
+    end
+    if ownFor ~= offered.id then
+      ownFor = offered.id
+      local plus = ns.reserves.rolls.PlusOnes(ns.reserves.GetActiveCode())[ns.helpers.NormalizeCharacterName(ns.me.name)] or 0
+      own:SetText(plus > 0 and sformat("%s %s", ns.me.name, ColorText(sformat("+%d", plus), COLORS.muted)) or ns.me.name)
     end
     local left = offered.endsAt - GetTime()
     local open = left >= 0 and not offered.picked
@@ -2169,6 +2184,33 @@ function GUI:OnRollChanged()
   if self.rollFrame and self.rollFrame:IsShown() then
     self.rollRefresh()
   end
+  self:OnReservesChanged() -- an award changes the +1s the tab shows
+end
+
+---The host's loot options: the roll order with +1s.
+---@param parent Frame
+---@return fun() refresh
+function GUI:CreateLootOptions(parent)
+  local plusOnes = WowUtilsDB.options.plusOnes
+
+  local orderMainSpec = CreateCheckbox(parent, "Main spec rolls favour fewer +1s", function(checked)
+    plusOnes.orderMainSpec = checked
+    GUI:OnRollChanged()
+  end)
+  orderMainSpec:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -10)
+  orderMainSpec:HookScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText("Main spec rolls favour fewer +1s", 1, 1, 1)
+    GameTooltip:AddLine("A +1 is a main spec item won on this list. Main spec rolls list the fewest +1s first, the roll decides between equals. Reserve and off spec rolls keep their order.", nil, nil, nil, true)
+    GameTooltip:Show()
+  end)
+  orderMainSpec:HookScript("OnLeave", GameTooltip_Hide)
+
+  local function Refresh()
+    orderMainSpec:SetChecked(plusOnes.orderMainSpec)
+  end
+
+  return Refresh
 end
 --#end region
 
@@ -2287,11 +2329,13 @@ function GUI:Create()
   local syncListsPanel = CreatePanel()
   self.syncListsRefresh = self:CreateSyncListsOptions(syncListsPanel)
 
-  local reservesPanel
+  local reservesPanel, lootOptionsPanel, lootOptionsRefresh
   if ns.reserves then -- soft reserves are forever only
     reservesPanel = CreatePanel()
     self.reservesPanel = reservesPanel
     self.reservesRefresh = self:CreateReservesPanel(reservesPanel)
+    lootOptionsPanel = CreatePanel()
+    lootOptionsRefresh = self:CreateLootOptions(lootOptionsPanel)
   end
 
   self.generalPanel = generalPanel
@@ -2390,6 +2434,7 @@ function GUI:Create()
     { name = "Roster", panel = rosterPanel, refresh = rosterRefresh },
     { name = "Droptimizer", panel = droptimizerPanel, refresh = droptimizerRefresh },
     { name = "Reserves", panel = reservesPanel, refresh = self.reservesRefresh },
+    { name = "Loot", panel = lootOptionsPanel, refresh = lootOptionsRefresh },
     { name = "Notifications", panel = notificationsPanel },
     { name = "Crafting Orders", panel = craftingOrdersPanel },
     { name = "Work Orders", panel = workOrdersPanel, refresh = self.workOrdersRefresh },
