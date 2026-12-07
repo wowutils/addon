@@ -208,6 +208,15 @@ function ns.reserves.rolls.CanGive()
   return session ~= nil and session.closed == true
 end
 
+---Whether the open roll's item went to a roller. An award taken back gives it back to the roll.
+---@param slug string
+---@return boolean
+function ns.reserves.rolls.IsGiven(slug)
+  local id = session and session.awarded[slug]
+  local award = id and WowUtilsDB.localData.awards[id]
+  return award ~= nil and not award.undone
+end
+
 ---The host's flip on one roll: SR to MS to OS and round.
 ---@param slug string
 function ns.reserves.rolls.FlipRoll(slug)
@@ -409,10 +418,10 @@ end
 function ns.reserves.rolls.AwardRoll(slug)
   if not (session and session.closed and ns.reserves.IsHost()) then return nil end
   local roll = session.rolls[slug]
-  if not roll or session.awarded[slug] then return nil end
+  if not roll or ns.reserves.rolls.IsGiven(slug) then return nil end
   local _, unit = private.member(roll.name)
   local award, message = private.award(roll.name, unit, roll.rollType, roll.roll, session.itemId, session.itemLink, roll.bonus)
-  if award then session.awarded[slug] = true end
+  if award then session.awarded[slug] = award.id end
   private.refresh()
   return award, message
 end
@@ -435,10 +444,37 @@ function ns.reserves.rolls.AwardFree(winner, itemLink)
   local award, message = private.award(member, unit, "FREE", nil, itemId, itemLink)
   if not award then return false, message end
   if session and session.itemId == itemId then
-    session.awarded[ns.helpers.NormalizeCharacterName(member)] = true
+    session.awarded[ns.helpers.NormalizeCharacterName(member)] = award.id
   end
   private.refresh()
   return true, message
+end
+
+---Whether a guild message about an award comes from the award's own loot master: the id starts with
+---the loot master's GUID, which has to be the sender's own. the header can be written by anyone, so the
+---client's name for that GUID is checked too when it knows it.
+---@param id string the award id
+---@param sender string as CHAT_MSG_ADDON names them
+---@param sourceId string? the partial GUID the message header names
+---@param what string "an award" or "an undo", for the log
+---@return boolean
+function private.fromLootMaster(id, sender, sourceId, what)
+  local guid = id:match("^(.-):")
+  if not sourceId or guid ~= ns.mapping.ConvertPartialGuidToGuid(sourceId) then
+    ns.reserves.LogOnce(sformat("ignored:%s:notTheirs:%s", what, sender), "ignored %s from '%s', its id names loot master %s", what, sender, guid)
+    return false
+  end
+  local guidName = select(6, GetPlayerInfoByGUID(guid))
+  if guidName and guidName ~= "" then
+    if not ns.helpers.IsSameCharacterName(guidName, sender) then
+      ns.reserves.LogOnce(sformat("ignored:%s:nameMismatch:%s", what, sender), "ignored %s: name check failed, the client names %s '%s' but the sender is '%s'", what, guid, guidName, sender)
+      return false
+    end
+    ns.reserves.LogOnce("awardNameCheck:ok:" .. guid, "award name check passed: the client names %s '%s', the sender is '%s'", guid, guidName, sender)
+  else
+    ns.reserves.LogOnce("awardNameCheck:unknown:" .. guid, "award name check skipped: the client doesn't know %s yet, the sender is '%s'", guid, sender)
+  end
+  return true
 end
 
 ---Stores an award a guildmate's host broadcast, once per id, with the sender the game client named as
@@ -454,28 +490,92 @@ function ns.reserves.OnGuildAward(raw, sender, sourceId)
   end
   local heardFrom = ns.helpers.NormalizeCharacterName(sender)
   if not heardFrom then return end
-  -- the id starts with the loot master's GUID, which has to be the sender's own. the header can be
-  -- written by anyone, so the client's name for that GUID is checked too when it knows it
-  local guid = award.id:match("^(.-):")
-  if not sourceId or guid ~= ns.mapping.ConvertPartialGuidToGuid(sourceId) then
-    ns.reserves.LogOnce("ignoredAward:notTheirs:" .. sender, "ignored an award from '%s', its id names loot master %s", sender, guid)
-    return
-  end
-  local guidName = select(6, GetPlayerInfoByGUID(guid))
-  if guidName and guidName ~= "" then
-    if not ns.helpers.IsSameCharacterName(guidName, sender) then
-      ns.reserves.LogOnce("ignoredAward:nameMismatch:" .. sender, "ignored an award: name check failed, the client names %s '%s' but the sender is '%s'", guid, guidName, sender)
-      return
-    end
-    ns.reserves.LogOnce("awardNameCheck:ok:" .. guid, "award name check passed: the client names %s '%s', the sender is '%s'", guid, guidName, sender)
-  else
-    ns.reserves.LogOnce("awardNameCheck:unknown:" .. guid, "award name check skipped: the client doesn't know %s yet, the sender is '%s'", guid, sender)
-  end
+  if not private.fromLootMaster(award.id, sender, sourceId, "an award") then return end
   local stored, reason, evicted = ns.reservesFormat.StoreHeardAward(WowUtilsDB.localData.awards, award, heardFrom, GetServerTime())
   if stored then
-    ns.reserves.Log("stored award %s from '%s'%s", award.id, sender, evicted and sformat(", %s made room", evicted) or "")
+    local undone = ns.reservesFormat.ApplyPendingUndo(WowUtilsDB.localData.reserves.pendingUndos, award)
+    ns.reserves.Log("stored award %s from '%s'%s%s", award.id, sender, evicted and sformat(", %s made room", evicted) or "", undone and ", taken back already" or "")
   elseif reason ~= "already stored" then
     ns.reserves.LogOnce("awardRefused:" .. sender .. ":" .. (reason:gsub(",? its time %-?%d+$", "")), "an award from '%s' wasn't stored: %s", sender, reason)
+  end
+end
+
+---Takes back one of our own awards: it stays in the log marked undone, so the bridge and a results
+---paste take it back on the site too, and the guild hears it. An undo is final, giving the item again
+---writes a new award.
+---@param awardId string
+---@return boolean ok
+---@return string message for the host
+function ns.reserves.rolls.UndoAward(awardId)
+  local award = WowUtilsDB.localData.awards[awardId]
+  if type(award) ~= "table" or award.heardFrom or awardId:sub(1, #ns.me.guid + 1) ~= ns.me.guid .. ":" then
+    return false, "Only the loot master who gave an item can take it back."
+  end
+  if award.undone then
+    return false, sformat("%s was taken back from %s already.", award.itemLink, award.winner)
+  end
+  award.undone = math.max(GetServerTime(), award.at)
+  ns.communication.SendAwardUndo(award.id, ns.mapping.GetMsgData(ns.enums.context.reservesAwardUndo, award))
+  ns.reserves.Log("took back award %s, item %d from '%s'", award.id, award.itemId, award.winner)
+  local line = sformat("Taken back: %s from %s", award.itemLink, award.winner)
+  ns.reserves.SendChat({ line }, ns.reserves.GroupChatType())
+  private.refresh()
+  return true, line
+end
+
+---Our own awards on a list, newest first, undone ones included. Without a code: those made with no
+---list active in the last 12 hours, as the results string takes them.
+---@param code string?
+---@return wowutils_award[]
+function ns.reserves.rolls.OwnAwards(code)
+  local awards = ns.reservesFormat.SelectAwards(WowUtilsDB.localData.awards, ns.me.guid, code, GetServerTime() - ns.config.activeKeepTime)
+  local newestFirst = {}
+  for i = #awards, 1, -1 do
+    tinsert(newestFirst, awards[i])
+  end
+  return newestFirst
+end
+
+---"/wu sr undo" takes back our last award, whichever list it was on.
+function ns.reserves.rolls.UndoCommand()
+  local last
+  local prefix = ns.me.guid .. ":"
+  for id, award in pairs(WowUtilsDB.localData.awards) do
+    if type(award) == "table" and id:sub(1, #prefix) == prefix and not award.heardFrom
+      and (not last or award.at > last.at or (award.at == last.at and id > last.id)) then
+      last = award
+    end
+  end
+  if not last then
+    ns.print("You haven't given anything to take back.")
+    return
+  end
+  local _, message = ns.reserves.rolls.UndoAward(last.id)
+  ns.print(message)
+end
+
+---Applies an undo a guildmate's host broadcast, only from the award's own loot master.
+---@param raw table the undo as its parser read it
+---@param sender string as CHAT_MSG_ADDON names them
+---@param sourceId string? the partial GUID the message header names
+function ns.reserves.OnGuildAwardUndo(raw, sender, sourceId)
+  local undo, err = ns.reservesFormat.ParseAwardUndo(raw)
+  if not undo then
+    ns.reserves.LogOnce("ignoredUndo:" .. sender, "ignored an undo from '%s': %s", sender, err)
+    return
+  end
+  -- our own awards are only ever taken back by us
+  if undo.id:sub(1, #ns.me.guid + 1) == ns.me.guid .. ":" then
+    ns.reserves.LogOnce("ignoredUndo:ours:" .. sender, "ignored an undo from '%s' for one of our own awards", sender)
+    return
+  end
+  if not private.fromLootMaster(undo.id, sender, sourceId, "an undo") then return end
+  local changed, reason = ns.reservesFormat.ApplyUndo(WowUtilsDB.localData.awards, WowUtilsDB.localData.reserves.pendingUndos, undo, GetServerTime())
+  if changed then
+    ns.reserves.Log(reason == "applied" and "award %s taken back by '%s'" or "kept an undo of award %s from '%s' until the award arrives", undo.id, sender)
+    private.refresh()
+  elseif reason ~= "already taken back" and reason ~= "already kept" then
+    ns.reserves.LogOnce("undoRefused:" .. sender .. ":" .. (reason:gsub(",? its time %-?%d+$", "")), "an undo from '%s' wasn't applied: %s", sender, reason)
   end
 end
 --#end region
@@ -604,15 +704,21 @@ end
 
 --#region results
 ---The WUR1: string for a list: our own awards and its presence record. Without a code, our awards made
----with no list active in the last 12 hours.
+---with no list active in the last 12 hours. Awards taken back go in too, so a paste takes them back on
+---the site.
 ---@param code string?
 ---@return string str
----@return number count awards in it
+---@return number given awards in it that still stand
+---@return number undone awards in it that were taken back
 function ns.reserves.rolls.ResultsString(code)
   local localData = WowUtilsDB.localData
   local awards = ns.reservesFormat.SelectAwards(localData.awards, ns.me.guid, code, GetServerTime() - ns.config.activeKeepTime)
   local results = ns.reservesFormat.BuildResults(awards, code, code and localData.presence[code] or nil)
-  return ns.reservesFormat.EncodeResultsString(results), #awards
+  local undone = 0
+  for _, award in ipairs(awards) do
+    if award.undone then undone = undone + 1 end
+  end
+  return ns.reservesFormat.EncodeResultsString(results), #awards - undone, undone
 end
 
 ---"/wu sr results" for the active list, "/wu sr results CODE" for another, "/wu sr results none" for
@@ -631,9 +737,10 @@ function ns.reserves.rolls.ShowResults(arg)
   else
     code = ns.reserves.GetActiveCode()
   end
-  local str, count = ns.reserves.rolls.ResultsString(code)
-  ns.reserves.Log("results string for '%s' with %d award(s)", tostring(code), count)
-  ns.gui:ShowDetail(sformat("Results %s, %d award%s (tick Select text to copy)", code or "without a list", count, count == 1 and "" or "s"), str)
+  local str, count, undone = ns.reserves.rolls.ResultsString(code)
+  ns.reserves.Log("results string for '%s' with %d award(s), %d taken back", tostring(code), count, undone)
+  ns.gui:ShowDetail(sformat("Results %s, %d award%s%s (tick Select text to copy)", code or "without a list", count, count == 1 and "" or "s",
+    undone > 0 and sformat(", %d taken back", undone) or ""), str)
 end
 --#end region
 

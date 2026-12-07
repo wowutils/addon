@@ -757,6 +757,8 @@ function ns.reserves.SlashCommand(args)
     ns.reserves.rolls.FreeCommand(rest)
   elseif command == "results" then
     ns.reserves.rolls.ShowResults(rest ~= "" and rest or nil)
+  elseif command == "undo" then
+    ns.reserves.rolls.UndoCommand()
   else
     ns.gui:ShowReserves()
   end

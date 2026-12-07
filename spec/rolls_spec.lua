@@ -33,14 +33,16 @@ local function newAddon(opts)
       table.insert(ns.sent, { msgType = msgType, payload = type(build) == "function" and build() or build })
     end,
     SendAward = function(id, payload) table.insert(ns.awardsSent, { id = id, payload = payload }) end,
+    SendAwardUndo = function(id, payload) table.insert(ns.undosSent, { id = id, payload = payload }) end,
   }
+  ns.undosSent = {}
   ns.gui = {
     ShowDetail = function(_, title, body) ns.shownDetail = { title = title, body = body } end,
     ShowRollWindow = function() ns.rollWindowShown = true end,
     ShowRaiderRoll = function() ns.raiderRollShown = true end,
   }
   _G.WowUtilsDB = {
-    localData = { reserves = { lists = {}, log = {} }, awards = {}, presence = {} },
+    localData = { reserves = { lists = {}, log = {}, pendingUndos = {} }, awards = {}, presence = {} },
     options = { plusOnes = { orderMainSpec = false }, autoAssign = { enabled = false, rules = {} } },
   }
   _G.Enum.TooltipDataType = { Item = 0 }
@@ -288,6 +290,17 @@ describe("+1s", function()
     roll(ns, "Ola Nordmann rolls 70 (1-100)")
     roll(ns, "Bob Smith rolls 10 (1-100)")
     assert.same({ "Bob Smith MS 10", "Ola Nordmann MS 70", "Rowzy Forsen MS 30" }, sortedOrder(ns))
+  end)
+
+  it("skips main spec awards that were taken back", function()
+    local ns = hostInRaid()
+    pastAward(ns, "Rowzy Forsen", "MS", "K7Q2MX")
+    pastAward(ns, "Rowzy Forsen", "MS", "K7Q2MX", "rowzy-forsen")
+    pastAward(ns, "Bob Smith", "MS", "K7Q2MX")
+    for _, award in pairs(WowUtilsDB.localData.awards) do
+      if award.winner == "Bob Smith" or award.heardFrom then award.undone = NOW end
+    end
+    assert.same({ ["rowzy-forsen"] = 1 }, ns.reserves.rolls.PlusOnes("K7Q2MX"))
   end)
 
   it("puts the winner's +1s in the result line, none at zero", function()
@@ -999,6 +1012,159 @@ describe("award broadcast", function()
   end)
 end)
 
+describe("taking an award back", function()
+  local heardId = "Player-6000-0B0B0B0B:1765313000:17078:1"
+  local function heardAward()
+    return { id = heardId, listCode = "K7Q2MX", itemId = 17078, itemLink = drapeLink, winner = "Tamsin Vale", rollType = "SR", roll = 87, at = NOW }
+  end
+
+  it("marks our own award undone, tells the guild the id and time, and the raid one line", function()
+    local ns = hostInRaid()
+    assert.is_true(ns.reserves.rolls.AwardFree("Rowzy Forsen", headLink))
+    local id = "Player-6000-0A1B2C3D:1765313000:18423:1"
+    WowStub.now = NOW + 120
+    local ok, message = ns.reserves.rolls.UndoAward(id)
+    assert.is_true(ok)
+    assert.equals("Taken back: " .. headLink .. " from Rowzy Forsen", message)
+    assert.equals(NOW + 120, WowUtilsDB.localData.awards[id].undone)
+    assert.equals(1, #ns.undosSent)
+    assert.equals(id, ns.undosSent[1].id)
+    local payload = ns.undosSent[1].payload
+    assert.equals("b", payload:sub(1, 1))
+    assert.same({ id = id, undone = NOW + 120 }, C_EncodingUtil.DeserializeCBOR(payload:sub(2)))
+    assert.same({ text = "Taken back: " .. headLink .. " from Rowzy Forsen", chatType = "RAID" }, ns.chat[#ns.chat])
+  end)
+
+  it("refuses someone else's award and one taken back already", function()
+    local ns = hostInRaid()
+    ns.reserves.OnGuildAward(heardAward(), "Rowzy Forsen", "6000-0B0B0B0B")
+    local ok, message = ns.reserves.rolls.UndoAward(heardId)
+    assert.is_false(ok)
+    assert.equals("Only the loot master who gave an item can take it back.", message)
+    assert.is_nil(WowUtilsDB.localData.awards[heardId].undone)
+    -- another loot master's award not marked as heard is refused all the same
+    local other = assert(ns.reservesFormat.ParseAward(heardAward()))
+    other.id = "Player-6000-0C0C0C0C:1765313000:17078:1"
+    WowUtilsDB.localData.awards[other.id] = other
+    assert.is_false((ns.reserves.rolls.UndoAward(other.id)))
+    assert.is_nil(other.undone)
+
+    ns.reserves.rolls.AwardFree("Rowzy Forsen", headLink)
+    local id = "Player-6000-0A1B2C3D:1765313000:18423:1"
+    assert.is_true((ns.reserves.rolls.UndoAward(id)))
+    WowStub.now = NOW + 60
+    ok, message = ns.reserves.rolls.UndoAward(id)
+    assert.is_false(ok)
+    assert.equals(headLink .. " was taken back from Rowzy Forsen already.", message)
+    assert.equals(NOW, WowUtilsDB.localData.awards[id].undone)
+    assert.equals(1, #ns.undosSent)
+  end)
+
+  it("takes back our last award with /wu sr undo, and says so when it was already", function()
+    local ns = hostInRaid()
+    ns.reserves.rolls.AwardFree("Rowzy Forsen", headLink)
+    WowStub.now = NOW + 30
+    ns.reserves.rolls.AwardFree("Bob Smith", drapeLink)
+    ns.reserves.SlashCommand("undo")
+    local awards = WowUtilsDB.localData.awards
+    assert.is_nil(awards["Player-6000-0A1B2C3D:1765313000:18423:1"].undone)
+    assert.equals(NOW + 30, awards["Player-6000-0A1B2C3D:1765313030:17078:1"].undone)
+    assert.equals("Taken back: " .. drapeLink .. " from Bob Smith", WowStub.printed[#WowStub.printed])
+    ns.reserves.SlashCommand("undo")
+    assert.equals(drapeLink .. " was taken back from Bob Smith already.", WowStub.printed[#WowStub.printed])
+    assert.is_nil(awards["Player-6000-0A1B2C3D:1765313000:18423:1"].undone)
+  end)
+
+  it("lets the host give a taken back roll's item again, to the same roller too", function()
+    local ns = hostInRaid()
+    ns.reserves.rolls.StartRoll(drapeLink, 20)
+    roll(ns, "Tamsin Vale rolls 87 (1-100)")
+    closeRoll(ns)
+    local first = assert(ns.reserves.rolls.AwardRoll("tamsin-vale"))
+    assert.is_true(ns.reserves.rolls.IsGiven("tamsin-vale"))
+    assert.is_nil(ns.reserves.rolls.AwardRoll("tamsin-vale"))
+    ns.reserves.rolls.UndoAward(first.id)
+    assert.is_false(ns.reserves.rolls.IsGiven("tamsin-vale"))
+    local second = assert(ns.reserves.rolls.AwardRoll("tamsin-vale"))
+    assert.are_not.equal(first.id, second.id)
+    assert.is_true(ns.reserves.rolls.IsGiven("tamsin-vale"))
+  end)
+
+  it("applies a guildmate's undo only from the award's own loot master", function()
+    local ns = newAddon()
+    ns.reserves.OnGuildAward(heardAward(), "Rowzy Forsen", "6000-0B0B0B0B")
+    local award = WowUtilsDB.localData.awards[heardId]
+    -- someone else, whether the header names their own GUID or the loot master's
+    ns.reserves.OnGuildAwardUndo({ id = heardId, undone = NOW + 60 }, "Bob Smith", "6000-0C0C0C0C")
+    assert.is_nil(award.undone)
+    _G.GetPlayerInfoByGUID = function() return "Warrior", "WARRIOR", "Human", "Human", 2, "Rowzy", "Forsen" end
+    ns.reserves.OnGuildAwardUndo({ id = heardId, undone = NOW + 60 }, "Bob Smith", "6000-0B0B0B0B")
+    assert.is_nil(award.undone)
+    assert.same({}, WowUtilsDB.localData.reserves.pendingUndos)
+    ns.reserves.OnGuildAwardUndo({ id = heardId, undone = NOW + 60 }, "Rowzy Forsen", "6000-0B0B0B0B")
+    assert.equals(NOW + 60, award.undone)
+    -- final: a later undo doesn't move its time
+    ns.reserves.OnGuildAwardUndo({ id = heardId, undone = NOW + 90 }, "Rowzy Forsen", "6000-0B0B0B0B")
+    assert.equals(NOW + 60, award.undone)
+  end)
+
+  it("never applies a guildmate's undo to one of our own awards", function()
+    local ns = hostInRaid()
+    ns.reserves.rolls.AwardFree("Rowzy Forsen", headLink)
+    local id = "Player-6000-0A1B2C3D:1765313000:18423:1"
+    ns.reserves.OnGuildAwardUndo({ id = id, undone = NOW + 60 }, "Me Self", "6000-0A1B2C3D")
+    assert.is_nil(WowUtilsDB.localData.awards[id].undone)
+  end)
+
+  it("ignores undos that don't read as one", function()
+    local ns = newAddon()
+    ns.reserves.OnGuildAward(heardAward(), "Rowzy Forsen", "6000-0B0B0B0B")
+    for _, bad in ipairs({
+      { id = heardId, undone = 0 },
+      { id = heardId, undone = "1765313060" },
+      { id = heardId, undone = NOW - 1 }, -- before the award was given
+      { id = heardId, undone = NOW + 2 * 3600 }, -- too far ahead of our clock
+      { id = "Player-6000-0B0B0B0B:nope", undone = NOW + 60 },
+    }) do
+      ns.reserves.OnGuildAwardUndo(bad, "Rowzy Forsen", "6000-0B0B0B0B")
+    end
+    assert.is_nil(WowUtilsDB.localData.awards[heardId].undone)
+    assert.same({}, WowUtilsDB.localData.reserves.pendingUndos)
+  end)
+
+  it("keeps an undo heard before its award, and the award lands undone", function()
+    local ns = newAddon()
+    ns.reserves.OnGuildAwardUndo({ id = heardId, undone = NOW + 60 }, "Rowzy Forsen", "6000-0B0B0B0B")
+    assert.is_nil(WowUtilsDB.localData.awards[heardId])
+    ns.reserves.OnGuildAward(heardAward(), "Rowzy Forsen", "6000-0B0B0B0B")
+    assert.equals(NOW + 60, WowUtilsDB.localData.awards[heardId].undone)
+    assert.same({}, WowUtilsDB.localData.reserves.pendingUndos)
+  end)
+
+  it("keeps a bounded number of early undos, the one for the oldest award makes room", function()
+    local ns = newAddon()
+    ns.reservesFormat.maxPendingUndos = 2
+    local function id(at) return string.format("Player-6000-0B0B0B0B:%d:17078:1", at) end
+    for _, at in ipairs({ NOW - 60, NOW - 120, NOW - 30, NOW - 600 }) do
+      ns.reserves.OnGuildAwardUndo({ id = id(at), undone = NOW }, "Rowzy Forsen", "6000-0B0B0B0B")
+    end
+    assert.same({ [id(NOW - 60)] = NOW, [id(NOW - 30)] = NOW }, WowUtilsDB.localData.reserves.pendingUndos)
+  end)
+
+  it("reads undone as a positive whole server time, anything else as absent", function()
+    local F = newAddon().reservesFormat
+    local function undoneOf(value)
+      local raw = heardAward()
+      raw.undone = value
+      return assert(F.ParseAward(raw)).undone
+    end
+    assert.equals(NOW + 60, undoneOf(NOW + 60))
+    for _, bad in ipairs({ 0, -5, 1.5, "1765313060", true }) do
+      assert.is_nil(undoneOf(bad))
+    end
+  end)
+end)
+
 describe("presence", function()
   it("keeps the union of everyone seen, with the first and last time", function()
     local ns = newAddon()
@@ -1083,6 +1249,24 @@ describe("WUR1 results string", function()
     local results = ns.reservesFormat.DecodeResultsString(ns.shownDetail.body)
     assert.is_nil(results.listCode)
     assert.same({ recent }, results.awards)
+  end)
+
+  it("carries awards taken back with their undone time, and counts them apart", function()
+    local ns = hostInRaid()
+    ns.reserves.rolls.AwardFree("Rowzy Forsen", headLink)
+    ns.reserves.rolls.AwardFree("Bob Smith", drapeLink)
+    WowStub.now = NOW + 60
+    ns.reserves.rolls.UndoAward("Player-6000-0A1B2C3D:1765313000:18423:1")
+    ns.reserves.SlashCommand("results")
+    assert.matches("K7Q2MX, 1 award, 1 taken back", ns.shownDetail.title, 1, true)
+    local results = assert(ns.reservesFormat.DecodeResultsString(ns.shownDetail.body))
+    local undone = {}
+    for _, a in ipairs(results.awards) do undone[a.winner] = a.undone or false end
+    assert.same({ ["Rowzy Forsen"] = NOW + 60, ["Bob Smith"] = false }, undone)
+    local raw = ns.json.Decode(C_EncodingUtil.DecompressString(C_EncodingUtil.DecodeBase64(ns.shownDetail.body:sub(6)), Enum.CompressionMethod.Zlib))
+    local wired = {}
+    for _, a in ipairs(raw.awards) do wired[a.winner] = a.undone or false end
+    assert.same({ ["Rowzy Forsen"] = NOW + 60, ["Bob Smith"] = false }, wired)
   end)
 
   it("says so when the typed code isn't one, instead of using the active list", function()
