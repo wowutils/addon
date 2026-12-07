@@ -52,7 +52,7 @@ local function decodeBase64(str)
   end
   return table.concat(out)
 end
---#endregion
+--#end region
 
 --#region cbor, the subset C_EncodingUtil writes for plain lua tables
 local function cborHead(major, n)
@@ -140,7 +140,7 @@ function decodeCbor(s, pos)
   end
   error("cbor stub: unsupported")
 end
---#endregion
+--#end region
 
 local function strsplit(delimiters, str, pieces)
   local result = {}
@@ -315,6 +315,7 @@ function WowStub.newNs()
       dataSchemaVersion = 5,
       awardKeepTime = 30 * 24 * 60 * 60,
       listKeepTime = 30 * 24 * 60 * 60,
+      activeKeepTime = 12 * 60 * 60,
       rollChoiceGrace = 5,
       reservesLogSize = 200,
     },

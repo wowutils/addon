@@ -6,7 +6,6 @@ local addon_name, ns = ...
 
 if not ns.reserves then return end
 
-local log, logOnce = ns.reserves.Log, ns.reserves.LogOnce
 local types = ns.enums.addonMessagesTypes
 local sformat, tinsert = string.format, table.insert
 local GetServerTime = GetServerTime
@@ -59,9 +58,9 @@ function private.getMatcher()
   if matcher == nil then
     matcher = ns.reservesFormat.BuildRollMatcher(_G.RANDOM_ROLL_RESULT) or false
     if matcher then
-      log("roll lines read with RANDOM_ROLL_RESULT '%s'", _G.RANDOM_ROLL_RESULT)
+      ns.reserves.Log("roll lines read with RANDOM_ROLL_RESULT '%s'", _G.RANDOM_ROLL_RESULT)
     else
-      log("can't read roll lines, RANDOM_ROLL_RESULT is '%s'", _G.RANDOM_ROLL_RESULT)
+      ns.reserves.Log("can't read roll lines, RANDOM_ROLL_RESULT is '%s'", _G.RANDOM_ROLL_RESULT)
     end
   end
   return matcher or nil
@@ -90,7 +89,7 @@ end
 function ns.reserves.rolls.CHAT_MSG_SYSTEM(text)
   if not session then return end
   if issecretvalue(text) then
-    logOnce("rollSecret", "a system message was a secret value, rolls can't be read while that lasts")
+    ns.reserves.LogOnce("rollSecret", "a system message was a secret value, rolls can't be read while that lasts")
     return
   end
   local match = private.getMatcher()
@@ -99,19 +98,19 @@ function ns.reserves.rolls.CHAT_MSG_SYSTEM(text)
   if not name or not ns.reserves.IsHost() then return end
   local member = private.member(name)
   if not member then
-    logOnce(sformat("rollIgnored:%s:%s:stranger", session.id, name), "ignored a roll from '%s', not exactly one member of the group", name)
+    ns.reserves.LogOnce(sformat("rollIgnored:%s:%s:stranger", session.id, name), "ignored a roll from '%s', not exactly one member of the group", name)
     return
   end
   local entry, reason = ns.reservesFormat.AddRoll(session, ns.reserves.GetActiveList(), member, roll, low, high, GetTime(), ns.reserves.RosterNames())
   if not entry then
     -- once per roll, roller and kind of reason, so someone spamming /roll can't flood the log
-    logOnce(sformat("rollIgnored:%s:%s:%s", session.id, member, reason:match("^%S+")), "ignored a roll from '%s' on roll %s: %s", member, session.id, reason)
+    ns.reserves.LogOnce(sformat("rollIgnored:%s:%s:%s", session.id, member, reason:match("^%S+")), "ignored a roll from '%s' on roll %s: %s", member, session.id, reason)
     return
   end
-  logOnce("rollCounted", "first roll counted: '%s' %s", member, ns.reservesFormat.RollText(entry))
+  ns.reserves.LogOnce("rollCounted", "first roll counted: '%s' %s", member, ns.reservesFormat.RollText(entry))
   private.refresh()
 end
---#endregion
+--#end region
 
 --#region host
 ---Adds the group to the active list's presence record.
@@ -146,7 +145,7 @@ function ns.reserves.rolls.StartRoll(itemLink, seconds)
   session = ns.reservesFormat.NewRollSession(id, itemId, itemLink, GetTime(), seconds)
   ns.events.RegisterEvent("CHAT_MSG_SYSTEM")
   private.recordPresence()
-  log("roll %s opened for item %d, %d seconds", id, itemId, seconds)
+  ns.reserves.Log("roll %s opened for item %d, %d seconds", id, itemId, seconds)
   ns.communication.SendGroupMessage(types.rollStart, ns.mapping.GetMsgData(ns.enums.context.rollStart, {
     id = id, itemId = itemId, seconds = seconds, itemLink = itemLink,
   }), { subKey = id })
@@ -170,7 +169,7 @@ function private.closeRoll()
   session.closed = true
   ns.events.UnregisterEvent("CHAT_MSG_SYSTEM")
   local sorted = ns.reservesFormat.SortedRolls(session)
-  log("roll %s closed with %d roll(s)", session.id, #sorted)
+  ns.reserves.Log("roll %s closed with %d roll(s)", session.id, #sorted)
   if not next(session.awarded) then
     local top = sorted[1]
     ns.reserves.SendChat({ top and sformat("Rolls closed for %s. Top: %s (%s)", session.itemLink, top.name, ns.reservesFormat.RollText(top))
@@ -198,7 +197,7 @@ function ns.reserves.rolls.FlipRoll(slug)
   if not session then return end
   local roll = ns.reservesFormat.FlipRoll(session, ns.reserves.GetActiveList(), slug, ns.reserves.RosterNames())
   if roll then
-    log("host set '%s' to %s on roll %s", roll.name, roll.rollType, session.id)
+    ns.reserves.Log("host set '%s' to %s on roll %s", roll.name, roll.rollType, session.id)
     private.refresh()
   end
 end
@@ -207,33 +206,33 @@ ns.reserves.RegisterGroupHandler(types.rollChoice, function(data, sender)
   if not (session and session.id == data.id and ns.reserves.IsHost()) then return end
   local member = private.member(sender)
   if not member then
-    logOnce(sformat("choiceIgnored:%s:%s", session.id, sender), "ignored a pick from '%s', not exactly one member of the group", sender)
+    ns.reserves.LogOnce(sformat("choiceIgnored:%s:%s", session.id, sender), "ignored a pick from '%s', not exactly one member of the group", sender)
     return
   end
   local ok, reason = ns.reservesFormat.SetChoice(session, ns.reserves.GetActiveList(), member, data.choice, GetTime(), ns.reserves.RosterNames())
   if not ok then
-    logOnce(sformat("choiceIgnored:%s:%s", session.id, member), "ignored '%s' from '%s' on roll %s: %s", tostring(data.choice), member, session.id, reason)
+    ns.reserves.LogOnce(sformat("choiceIgnored:%s:%s", session.id, member), "ignored '%s' from '%s' on roll %s: %s", tostring(data.choice), member, session.id, reason)
     return
   end
   private.refresh()
 end)
---#endregion
+--#end region
 
 --#region raider
 ns.reserves.RegisterGroupHandler(types.rollStart, function(data, sender)
   if ns.reserves.IsHost() then return end
   if not ns.reserves.IsHostSender(sender) then
-    logOnce("ignoredRoll:notHost:" .. sender, "ignored a roll from '%s', who isn't the host", sender)
+    ns.reserves.LogOnce("ignoredRoll:notHost:" .. sender, "ignored a roll from '%s', who isn't the host", sender)
     return
   end
   local id, itemId, itemLink = data.id, data.itemId, data.itemLink
   if not (id and id:match("^%d+%-%d+$") and itemId and data.seconds and ns.reservesFormat.CleanItemLink(itemLink, itemId)) then
-    logOnce("ignoredRoll:unreadable:" .. sender, "unreadable roll from '%s'", sender)
+    ns.reserves.LogOnce("ignoredRoll:unreadable:" .. sender, "unreadable roll from '%s'", sender)
     return
   end
   local reserved = ns.reservesFormat.ReserveBonus(ns.reserves.GetActiveList(), itemId, ns.me.name, ns.reserves.RosterNames())
   offered = { id = id, itemId = itemId, itemLink = itemLink, endsAt = GetTime() + private.clampSeconds(data.seconds), reserved = reserved }
-  logOnce("rollOffered", "first roll offered by '%s'", sender)
+  ns.reserves.LogOnce("rollOffered", "first roll offered by '%s'", sender)
   if ns.gui and ns.gui.ShowRaiderRoll then ns.gui:ShowRaiderRoll() end
 end)
 
@@ -249,18 +248,18 @@ function ns.reserves.rolls.Pick(choice)
   if choice == "SR" and not roll.reserved then return false end
   -- unverified on forever, without it the raider types /roll
   if not RandomRoll then
-    logOnce("missing:RandomRoll", "no RandomRoll on this client")
+    ns.reserves.LogOnce("missing:RandomRoll", "no RandomRoll on this client")
     return false, choice == "OS" and "Type /roll 99, this client has no roll button." or "Type /roll, this client has no roll button."
   end
   roll.picked = choice
   if choice == "MS" then
     ns.communication.SendGroupMessage(types.rollChoice, ns.mapping.GetMsgData(ns.enums.context.rollChoice, { id = roll.id, choice = "MS" }), { subKey = roll.id })
   end
-  logOnce("rollPicked", "first roll button used: %s", choice)
+  ns.reserves.LogOnce("rollPicked", "first roll button used: %s", choice)
   RandomRoll(1, choice == "OS" and 99 or 100)
   return true
 end
---#endregion
+--#end region
 
 --#region awards
 ---@return number?
@@ -296,18 +295,18 @@ end
 function private.giveMasterLoot(itemId, itemLink, winner, winnerUnit)
   local ml = ns.reserves.MasterLooterUnit()
   if not ml then
-    logOnce("noMasterLoot", "not master loot, awards are handed over by the loot method or a trade")
+    ns.reserves.LogOnce("noMasterLoot", "not master loot, awards are handed over by the loot method or a trade")
     return false
   end
   if not (ml == "player" or UnitIsUnit("player", ml)) then return false end
   -- unverified on forever, without them the host hands the item over by hand
   if not (GetMasterLootCandidate and GiveMasterLoot) then
-    logOnce("missing:GiveMasterLoot", "no master loot give on this client")
+    ns.reserves.LogOnce("missing:GiveMasterLoot", "no master loot give on this client")
     return false, sformat("Hand %s to %s yourself, this client has no master loot give.", itemLink, winner)
   end
   local slot = private.lootSlotFor(itemId)
   if not slot then
-    log("item %d isn't in an open loot window, not given", itemId)
+    ns.reserves.Log("item %d isn't in an open loot window, not given", itemId)
     return false, sformat("Open the loot to hand %s to %s, or trade it.", itemLink, winner)
   end
   local found
@@ -320,10 +319,10 @@ function private.giveMasterLoot(itemId, itemLink, winner, winnerUnit)
     end
   end
   if not found then
-    log("'%s' isn't exactly one master loot candidate for slot %d, not given", winner, slot)
+    ns.reserves.Log("'%s' isn't exactly one master loot candidate for slot %d, not given", winner, slot)
     return false, sformat("Couldn't tell which candidate is %s, hand %s over yourself.", winner, itemLink)
   end
-  log("giving loot slot %d to candidate %d ('%s')", slot, found, winner)
+  ns.reserves.Log("giving loot slot %d to candidate %d ('%s')", slot, found, winner)
   givenSlots[slot] = true
   GiveMasterLoot(slot, found)
   return true
@@ -355,13 +354,13 @@ function private.award(winner, winnerUnit, rollType, roll, itemId, itemLink, bon
     instanceId = private.instanceId(),
   })
   if not award then
-    log("award of item %d to '%s' not written: %s", itemId, winner, err)
+    ns.reserves.Log("award of item %d to '%s' not written: %s", itemId, winner, err)
     return nil, "That award couldn't be written, see /wu sr log."
   end
   ns.reservesFormat.StoreAward(awards, award)
   private.recordPresence()
   ns.communication.SendAward(award.id, ns.mapping.GetMsgData(ns.enums.context.reservesAward, award))
-  log("awarded item %d to '%s' (%s), id %s", itemId, winner, rollType, award.id)
+  ns.reserves.Log("awarded item %d to '%s' (%s), id %s", itemId, winner, rollType, award.id)
   local how = rollType == "FREE" and "free" or sformat("%s %d%s", rollType, roll, (bonus or 0) > 0 and sformat(" +%d", bonus) or "")
   ns.reserves.SendChat({ sformat("%s goes to %s (%s)", itemLink, winner, how) }, ns.reserves.GroupChatType())
   local _, message = private.giveMasterLoot(itemId, itemLink, winner, winnerUnit)
@@ -415,7 +414,7 @@ end
 function ns.reserves.OnGuildAward(raw, sender, sourceId)
   local award, err = ns.reservesFormat.ParseAward(raw)
   if not award then
-    logOnce("ignoredAward:" .. sender, "ignored an award from '%s': %s", sender, err)
+    ns.reserves.LogOnce("ignoredAward:" .. sender, "ignored an award from '%s': %s", sender, err)
     return
   end
   local heardFrom = ns.helpers.NormalizeCharacterName(sender)
@@ -424,27 +423,27 @@ function ns.reserves.OnGuildAward(raw, sender, sourceId)
   -- written by anyone, so the client's name for that GUID is checked too when it knows it
   local guid = award.id:match("^(.-):")
   if not sourceId or guid ~= ns.mapping.ConvertPartialGuidToGuid(sourceId) then
-    logOnce("ignoredAward:notTheirs:" .. sender, "ignored an award from '%s', its id names loot master %s", sender, guid)
+    ns.reserves.LogOnce("ignoredAward:notTheirs:" .. sender, "ignored an award from '%s', its id names loot master %s", sender, guid)
     return
   end
   local guidName = select(6, GetPlayerInfoByGUID(guid))
   if guidName and guidName ~= "" then
     if not ns.helpers.IsSameCharacterName(guidName, sender) then
-      logOnce("ignoredAward:nameMismatch:" .. sender, "ignored an award: name check failed, the client names %s '%s' but the sender is '%s'", guid, guidName, sender)
+      ns.reserves.LogOnce("ignoredAward:nameMismatch:" .. sender, "ignored an award: name check failed, the client names %s '%s' but the sender is '%s'", guid, guidName, sender)
       return
     end
-    logOnce("awardNameCheck:ok:" .. guid, "award name check passed: the client names %s '%s', the sender is '%s'", guid, guidName, sender)
+    ns.reserves.LogOnce("awardNameCheck:ok:" .. guid, "award name check passed: the client names %s '%s', the sender is '%s'", guid, guidName, sender)
   else
-    logOnce("awardNameCheck:unknown:" .. guid, "award name check skipped: the client doesn't know %s yet, the sender is '%s'", guid, sender)
+    ns.reserves.LogOnce("awardNameCheck:unknown:" .. guid, "award name check skipped: the client doesn't know %s yet, the sender is '%s'", guid, sender)
   end
   local stored, reason, evicted = ns.reservesFormat.StoreHeardAward(WowUtilsDB.localData.awards, award, heardFrom, GetServerTime())
   if stored then
-    log("stored award %s from '%s'%s", award.id, sender, evicted and sformat(", %s made room", evicted) or "")
+    ns.reserves.Log("stored award %s from '%s'%s", award.id, sender, evicted and sformat(", %s made room", evicted) or "")
   elseif reason ~= "already stored" then
-    logOnce("awardRefused:" .. sender .. ":" .. (reason:gsub(",? its time %-?%d+$", "")), "an award from '%s' wasn't stored: %s", sender, reason)
+    ns.reserves.LogOnce("awardRefused:" .. sender .. ":" .. (reason:gsub(",? its time %-?%d+$", "")), "an award from '%s' wasn't stored: %s", sender, reason)
   end
 end
---#endregion
+--#end region
 
 --#region loot window
 ---Called from the reserves loot window hook with every item in the open window.
@@ -482,7 +481,7 @@ end
 function ns.reserves.rolls.LOOT_SLOT_CLEARED(slot)
   if slot then givenSlots[slot] = nil end
 end
---#endregion
+--#end region
 
 --#region results
 ---The WUR1: string for a list: our own awards and its presence record. Without a code, our awards made
@@ -492,7 +491,7 @@ end
 ---@return number count awards in it
 function ns.reserves.rolls.ResultsString(code)
   local localData = WowUtilsDB.localData
-  local awards = ns.reservesFormat.SelectAwards(localData.awards, ns.me.guid, code, GetServerTime() - ns.reservesFormat.activeKeepTime)
+  local awards = ns.reservesFormat.SelectAwards(localData.awards, ns.me.guid, code, GetServerTime() - ns.config.activeKeepTime)
   local results = ns.reservesFormat.BuildResults(awards, code, code and localData.presence[code] or nil)
   return ns.reservesFormat.EncodeResultsString(results), #awards
 end
@@ -514,10 +513,10 @@ function ns.reserves.rolls.ShowResults(arg)
     code = ns.reserves.GetActiveCode()
   end
   local str, count = ns.reserves.rolls.ResultsString(code)
-  log("results string for '%s' with %d award(s)", tostring(code), count)
+  ns.reserves.Log("results string for '%s' with %d award(s)", tostring(code), count)
   ns.gui:ShowDetail(sformat("Results %s, %d award%s (tick Select text to copy)", code or "without a list", count, count == 1 and "" or "s"), str)
 end
---#endregion
+--#end region
 
 --#region commands
 ---"/wu sr roll [item] [seconds]" starts a roll, with no item it opens the window.
@@ -541,4 +540,4 @@ function ns.reserves.rolls.FreeCommand(rest)
   local _, message = ns.reserves.rolls.AwardFree(name, link)
   if message then ns.print(message) end
 end
---#endregion
+--#end region

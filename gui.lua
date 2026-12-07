@@ -2170,7 +2170,7 @@ function GUI:OnRollChanged()
     self.rollRefresh()
   end
 end
---#endregion
+--#end region
 
 function GUI:Create()
   if self.frame then

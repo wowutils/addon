@@ -106,6 +106,7 @@ else -- addon is only loaded on retail and forever
     configVersion = 1,
     dataSchemaVersion = 5, -- newest wowutils_data envelope we know, 5 = 4 plus reserves per group
     awardKeepTime = 30*24*60*60, -- soft reserve awards wait this long for the bridge or a results paste
+    activeKeepTime = 12*60*60, -- a reserve list pick or a host broadcast stops counting after a raid night
     listKeepTime = 30*24*60*60, -- pasted and shared reserve lists, the data file keeps its own lists current
     rollChoiceGrace = 5, -- seconds a roll pick may arrive after the roll closed, addon messages queue
     reservesLogSize = 200, -- lines /wu sr log keeps

@@ -45,7 +45,6 @@ local strsub, strfind, strchar, strbyte = string.sub, string.find, string.char, 
 ---@class wowutils_reservesFormat
 ns.reservesFormat = {
   listStringVersion = 1, -- newest WUL<n>: paste string we read
-  activeKeepTime = 12*60*60, -- a pick or a host broadcast stops counting after a raid night
   windowLead = 2*60*60, -- a night's list becomes the default this long before the night starts
   windowLength = 8*60*60, -- 6 hours of raid plus 2 hours of grace, a raid night's window
   -- lists arrive from strangers too (pastes, raid shares), so their size is bounded. a 40 player raid
@@ -211,7 +210,7 @@ function ns.reservesFormat.Fingerprint(list)
   end
   return sformat("%x%04x", b, a)
 end
---#endregion
+--#end region
 
 --#region paste string
 ---Reads a WUL<n>: list string. A newer version is refused whole, an older addon can't know what changed.
@@ -252,7 +251,7 @@ function ns.reservesFormat.EncodeListString(list)
   local compressed = C_EncodingUtil.CompressString(ns.json.Encode(ns.reservesFormat.ToWire(list)), Enum.CompressionMethod.Zlib)
   return sformat("WUL%d:%s", ns.reservesFormat.listStringVersion, C_EncodingUtil.EncodeBase64(compressed))
 end
---#endregion
+--#end region
 
 --#region active list
 ---The list whose night window covers now. A night that already started beats one that is only in its
@@ -293,12 +292,12 @@ end
 ---@param now number server time
 ---@return string? code
 function ns.reservesFormat.ResolveActiveCode(active, lists, now)
-  if active and active.code and now - (active.at or 0) <= ns.reservesFormat.activeKeepTime then
+  if active and active.code and now - (active.at or 0) <= ns.config.activeKeepTime then
     return active.code
   end
   return ns.reservesFormat.SelectDefaultCode(lists, now)
 end
---#endregion
+--#end region
 
 --#region lookups
 local itemIndexes = setmetatable({}, { __mode = "k" }) -- list -> itemId -> reservers, rebuilt per list copy
@@ -384,7 +383,7 @@ function ns.reservesFormat.FindMissing(list, rosterNames)
   end
   return missing
 end
---#endregion
+--#end region
 
 --#region chat text
 ns.reservesFormat.chatLineLength = 255 -- the server's limit for a chat message, item links count in full
@@ -481,7 +480,7 @@ function ns.reservesFormat.BuildAnnounceLines(list, items)
   end
   return lines
 end
---#endregion
+--#end region
 
 --#region stores
 ---Drops awards older than the keep time. One without a time can't be placed in any night and goes too.
@@ -554,7 +553,7 @@ function ns.reservesFormat.ReadDataReserves(data)
   end
   return lists, problems
 end
---#endregion
+--#end region
 
 --#region rolls
 -- the host's roll window. Only the host computes types, bonuses and order, from its own list and the
@@ -798,7 +797,7 @@ function ns.reservesFormat.RollText(roll)
   return sformat("%s %d%s", roll.rollType, roll.roll, bonusText(roll.bonus))
 end
 
---#endregion
+--#end region
 
 --#region awards
 local awardIdPattern = "^(Player%-%w+%-%w+):(%d+):(%d+):(%d+)$"
@@ -999,7 +998,7 @@ function ns.reservesFormat.SelectAwards(awards, ownGuid, listCode, since)
   end)
   return selected
 end
---#endregion
+--#end region
 
 --#region presence
 ---@class wowutils_presence
@@ -1054,7 +1053,7 @@ function ns.reservesFormat.PrunePresence(presence, now)
   end
   return removed
 end
---#endregion
+--#end region
 
 --#region results string
 ---The results of one list as the results string writes them.
@@ -1123,7 +1122,7 @@ function ns.reservesFormat.DecodeResultsString(str)
   end
   return results
 end
---#endregion
+--#end region
 
 --#region version check
 -- bumped when the raid messages change shape, 1.0.11 never answers at all. kept apart from
@@ -1150,4 +1149,4 @@ function ns.reservesFormat.SummarizeVersions(rosterNames, replies)
   end)
   return rows
 end
---#endregion
+--#end region

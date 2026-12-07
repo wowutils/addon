@@ -330,14 +330,13 @@ do
   _f:SetScript("OnEvent", private.checkForWeeklyReset)
 end
 
-if ns.IsForever then -- loot drop tracking
+if ns.IsForever then
+  -- loot drop tracking
   ns.events.eventFrame:RegisterEvent("LOOT_READY")
   function ns.events.LOOT_READY(...)
     ns.randomThings.lootWindows.LOOT_READY(...)
   end
-end
-
-if ns.IsForever then -- soft reserves
+  -- soft reserves
   ns.events.eventFrame:RegisterEvent("CHAT_MSG_WHISPER")
   function ns.events.CHAT_MSG_WHISPER(...)
     ns.reserves.CHAT_MSG_WHISPER(...)
