@@ -345,26 +345,22 @@ function private.giveMasterLoot(itemId, itemLink, winner, winnerUnit)
   return true
 end
 
----Writes one award to the log, tells the guild and the raid, and hands the item over under master loot.
+---Writes one award to the log and tells the guild.
 ---@param winner string
----@param winnerUnit string?
 ---@param rollType "SR"|"MS"|"OS"|"FREE"
 ---@param roll number?
 ---@param itemId number
 ---@param itemLink string
----@param bonus number?
+---@param autoAssigned boolean?
 ---@return wowutils_award?
 ---@return string? message for the host
-function private.award(winner, winnerUnit, rollType, roll, itemId, itemLink, bonus)
+function private.writeAward(winner, rollType, roll, itemId, itemLink, autoAssigned)
   local awards = WowUtilsDB.localData.awards
   local at = GetServerTime()
-  local listCode = ns.reserves.GetActiveCode()
-  -- the winner's +1s before this award, the raid sees them with the result
-  local plusOnes = rollType ~= "FREE" and ns.reserves.rolls.PlusOnes(listCode)[ns.helpers.NormalizeCharacterName(winner)] or 0
   -- the same check every guildmate runs on it, so we never write what they would refuse
   local award, err = ns.reservesFormat.ParseAward({
     id = ns.reservesFormat.NewAwardId(awards, ns.me.guid, at, itemId),
-    listCode = listCode,
+    listCode = ns.reserves.GetActiveCode(),
     itemId = itemId,
     itemLink = itemLink,
     winner = winner,
@@ -377,10 +373,29 @@ function private.award(winner, winnerUnit, rollType, roll, itemId, itemLink, bon
     ns.reserves.Log("award of item %d to '%s' not written: %s", itemId, winner, err)
     return nil, "That award couldn't be written, see /wu sr log."
   end
+  award.autoAssigned = autoAssigned or nil
   ns.reservesFormat.StoreAward(awards, award)
   private.recordPresence()
   ns.communication.SendAward(award.id, ns.mapping.GetMsgData(ns.enums.context.reservesAward, award))
-  ns.reserves.Log("awarded item %d to '%s' (%s), id %s", itemId, winner, rollType, award.id)
+  ns.reserves.Log("awarded item %d to '%s' (%s%s), id %s", itemId, winner, rollType, autoAssigned and ", by a rule" or "", award.id)
+  return award
+end
+
+---Writes one award, tells the guild and the raid, and hands the item over under master loot.
+---@param winner string
+---@param winnerUnit string?
+---@param rollType "SR"|"MS"|"OS"|"FREE"
+---@param roll number?
+---@param itemId number
+---@param itemLink string
+---@param bonus number?
+---@return wowutils_award?
+---@return string? message for the host
+function private.award(winner, winnerUnit, rollType, roll, itemId, itemLink, bonus)
+  -- the winner's +1s before this award, the raid sees them with the result
+  local plusOnes = rollType ~= "FREE" and ns.reserves.rolls.PlusOnes(ns.reserves.GetActiveCode())[ns.helpers.NormalizeCharacterName(winner)] or 0
+  local award, err = private.writeAward(winner, rollType, roll, itemId, itemLink)
+  if not award then return nil, err end
   local how = rollType == "FREE" and "free" or sformat("%s %d%s", rollType, roll, (bonus or 0) > 0 and sformat(" +%d", bonus) or "")
   ns.reserves.SendChat({ sformat("%s goes to %s%s (%s)", itemLink, winner, plusOnes > 0 and sformat(" (+%d)", plusOnes) or "", how) }, ns.reserves.GroupChatType())
   local _, message = private.giveMasterLoot(itemId, itemLink, winner, winnerUnit)
@@ -465,6 +480,89 @@ function ns.reserves.OnGuildAward(raw, sender, sourceId)
 end
 --#end region
 
+--#region auto assign
+---the roll window's line about the last loot window the rules gave from, shown once per id
+---@type {id:number, text:string}?
+local autoAssignNote
+local autoAssignCounter = 0
+
+---@return {id:number, text:string}?
+function ns.reserves.rolls.GetAutoAssignNote() return autoAssignNote end
+
+---@return wowutils_autoAssignRule[]
+function ns.reserves.rolls.GetAutoAssignRules() return WowUtilsDB.options.autoAssign.rules end
+
+---Adds a rule from the options window. Our own name becomes "self", so the rule follows us to an alt.
+---@param raw table
+---@return boolean ok
+---@return string? message for the player
+function ns.reserves.rolls.AddAutoAssignRule(raw)
+  local rules = WowUtilsDB.options.autoAssign.rules
+  if (raw.target or "") == "" or ns.helpers.NormalizeCharacterName(raw.target) == ns.helpers.NormalizeCharacterName(ns.me.name) then
+    raw.target = "self"
+  end
+  local rule, err = ns.reservesFormat.ParseAutoAssignRule(raw)
+  if not rule then return false, err end
+  for _, kept in ipairs(rules) do
+    if kept.match == rule.match and kept.quality == rule.quality and kept.itemId == rule.itemId then
+      return false, "There's a rule for that already, remove it first."
+    end
+  end
+  if #rules >= ns.reservesFormat.maxAutoAssignRules then
+    return false, sformat("Keep it to %d rules.", ns.reservesFormat.maxAutoAssignRules)
+  end
+  tinsert(rules, rule)
+  return true
+end
+
+---@param index number
+function ns.reserves.rolls.RemoveAutoAssignRule(index)
+  table.remove(WowUtilsDB.options.autoAssign.rules, index)
+end
+
+---Hands one item to its rule's target and writes the free award, only once the give went out.
+---@param item {itemId:number, itemLink:string}
+---@param rule wowutils_autoAssignRule
+---@return boolean given
+function private.autoGive(item, rule)
+  local member, unit = private.member(rule.target == "self" and ns.me.name or rule.target)
+  if not member then
+    ns.Debug.print("auto assign: '%s' isn't exactly one member of the group, %s stays", rule.target, item.itemLink)
+    return false
+  end
+  local given, message = private.giveMasterLoot(item.itemId, item.itemLink, member, unit)
+  if not given then
+    ns.Debug.print("auto assign: %s not given to '%s', %s", item.itemLink, member, tostring(message))
+    return false
+  end
+  private.writeAward(member, "FREE", nil, item.itemId, item.itemLink, true)
+  return true
+end
+
+---Under master loot, the master looter's rules hand matching items out as the loot window opens.
+function private.autoAssign()
+  local options = WowUtilsDB.options.autoAssign
+  if not options.enabled or #options.rules == 0 then return end
+  local ml = ns.reserves.MasterLooterUnit()
+  if not (ml and (ml == "player" or UnitIsUnit("player", ml))) then return end
+  local list = ns.reserves.GetActiveList()
+  local given = 0
+  for _, item in ipairs(lootItems) do
+    if item.slot and not givenSlots[item.slot] then
+      local rule, reason = ns.reservesFormat.MatchAutoAssign(options.rules, item.itemId, item.quality, list)
+      if reason then
+        ns.Debug.print("auto assign: kept %s back, %s", item.itemLink, reason)
+      elseif rule and private.autoGive(item, rule) then
+        given = given + 1
+      end
+    end
+  end
+  if given == 0 then return end
+  autoAssignCounter = autoAssignCounter + 1
+  autoAssignNote = { id = autoAssignCounter, text = sformat("Gave %d item%s by your rules", given, given == 1 and "" or "s") }
+end
+--#end region
+
 --#region loot window
 ---Called from the reserves loot window hook with every item in the open window.
 ---@param items {itemLink:string, sourceGuid:string?, slot:number?, quality:number?}[]
@@ -482,6 +580,7 @@ function ns.reserves.rolls.OnLootWindow(items)
       source = source or item.sourceGuid
     end
   end
+  private.autoAssign()
   -- the window comes up by itself for the host in a group with a list or under master loot, once per
   -- corpse: re-opening one doesn't bring it back. /wu sr roll opens it anytime
   if worthRolling and IsInGroup() and ns.reserves.IsHost() and (list or ns.reserves.MasterLooterUnit())

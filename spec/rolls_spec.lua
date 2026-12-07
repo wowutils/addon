@@ -41,7 +41,7 @@ local function newAddon(opts)
   }
   _G.WowUtilsDB = {
     localData = { reserves = { lists = {}, log = {} }, awards = {}, presence = {} },
-    options = { plusOnes = { orderMainSpec = false } },
+    options = { plusOnes = { orderMainSpec = false }, autoAssign = { enabled = false, rules = {} } },
   }
   _G.Enum.TooltipDataType = { Item = 0 }
   _G.TooltipDataProcessor = { AddTooltipPostCall = function() end }
@@ -690,6 +690,127 @@ describe("master loot give", function()
     assert.is_true(ns.reserves.rolls.AwardFree("Tamsin Vale", drapeLink))
     assert.same({}, ns.given)
     assert.matches("no master loot give on this client", logText(), 1, true)
+  end)
+end)
+
+describe("auto assign rules", function()
+  local greyLink = "|cff9d9d9d|Hitem:2934::::::::60:::::|h[Ruined Leather Scraps]|h|r"
+  local reservedGreyLink = "|cff9d9d9d|Hitem:2935::::::::60:::::|h[Broken Fang]|h|r"
+  local greenLink = "|cff1eff00|Hitem:2101::::::::60:::::|h[Light Quiver]|h|r"
+  local blueLink = "|cff0070dd|Hitem:13965::::::::60:::::|h[Blackhand's Breadth]|h|r"
+  local window = {
+    { itemLink = greyLink, slot = 1, quality = 0, sourceGuid = "Creature-1" },
+    { itemLink = reservedGreyLink, slot = 2, quality = 0, sourceGuid = "Creature-1" },
+    { itemLink = greenLink, slot = 3, quality = 2, sourceGuid = "Creature-1" },
+    { itemLink = blueLink, slot = 4, quality = 3, sourceGuid = "Creature-1" },
+    { itemLink = headLink, slot = 5, quality = 4, sourceGuid = "Creature-1" },
+  }
+  local slots = { greyLink, reservedGreyLink, greenLink, blueLink, headLink }
+
+  ---the host as master looter with the rules on, and a list on which Ola reserved the grey in slot 2
+  local function lootMaster(rules, extra)
+    local opts = { masterLooterRaidIndex = 1, candidates = { "Me", "Rowzy", "Tamsin" }, lootSlots = slots }
+    for k, v in pairs(extra or {}) do opts[k] = v end
+    local ns = hostInRaid(opts)
+    ns.debugMode = true
+    WowUtilsDB.localData.reserves.lists.K7Q2MX = assert(ns.reservesFormat.ParseList({
+      code = "K7Q2MX",
+      entries = { { name = "Ola Nordmann", items = { { itemId = 2935 } } } },
+      hard = {},
+    }))
+    WowUtilsDB.options.autoAssign = { enabled = true, rules = rules }
+    return ns
+  end
+
+  local function debugText()
+    return table.concat(WowStub.printed, "\n")
+  end
+
+  it("gives a grey by a quality rule and keeps a reserved grey back", function()
+    local ns = lootMaster({ { match = "quality", quality = 0, target = "Rowzy Forsen" } })
+    ns.reserves.OnLootWindow(window)
+    assert.same({ { 1, 2 } }, ns.given)
+    assert.matches("kept " .. reservedGreyLink .. " back, reserved on K7Q2MX", debugText(), 1, true)
+  end)
+
+  it("gives an item by an item rule, to the master looter for self", function()
+    local ns = lootMaster({ { match = "item", itemId = 2101, target = "self" } })
+    ns.reserves.OnLootWindow(window)
+    assert.same({ { 3, 1 } }, ns.given)
+  end)
+
+  it("gives nothing when we aren't the master looter or the loot isn't master loot", function()
+    local rules = { { match = "quality", quality = 0, target = "Rowzy Forsen" } }
+    local other = lootMaster(rules, { masterLooterRaidIndex = 2 })
+    other.reserves.OnLootWindow(window)
+    assert.same({}, other.given)
+    assert.same({}, WowUtilsDB.localData.awards)
+    -- the rules aren't even tried, not just refused at the give
+    assert.is_nil(debugText():find("auto assign", 1, true))
+    local group = lootMaster(rules, { masterLooterRaidIndex = false })
+    group.reserves.OnLootWindow(window)
+    assert.same({}, group.given)
+    assert.same({}, WowUtilsDB.localData.awards)
+    assert.is_nil(debugText():find("auto assign", 1, true))
+  end)
+
+  it("never gives a quality rule above uncommon with no list active", function()
+    local ns = lootMaster({
+      { match = "quality", quality = 3, target = "Rowzy Forsen" },
+      { match = "quality", quality = 2, target = "Rowzy Forsen" },
+    })
+    WowUtilsDB.localData.reserves.active = nil
+    ns.reserves.OnLootWindow(window)
+    assert.same({ { 3, 2 } }, ns.given)
+    assert.matches("kept " .. blueLink .. " back, a quality 3 rule with no list active", debugText(), 1, true)
+  end)
+
+  it("keeps back an item at or above the list's reserve quality, even by an item rule", function()
+    local ns = lootMaster({ { match = "item", itemId = 18423, target = "Rowzy Forsen" } })
+    ns.reserves.OnLootWindow(window)
+    assert.same({}, ns.given)
+    assert.matches("kept " .. headLink .. " back, quality 4 is at or above what K7Q2MX reserves", debugText(), 1, true)
+  end)
+
+  it("writes a free award for each give, told to the guild, not the raid", function()
+    local ns = lootMaster({ { match = "quality", quality = 0, target = "Rowzy Forsen" } })
+    ns.reserves.OnLootWindow(window)
+    local id = "Player-6000-0A1B2C3D:1765313000:2934:1"
+    local award = WowUtilsDB.localData.awards[id]
+    assert.same({
+      id = id, listCode = "K7Q2MX", itemId = 2934, itemLink = greyLink, winner = "Rowzy Forsen",
+      rollType = "FREE", at = NOW, instanceId = 249, autoAssigned = true,
+    }, award)
+    assert.equals(id, ns.awardsSent[1].id)
+    -- the flag stays on our copy, the guild gets the award as the format writes it
+    assert.same(ns.reservesFormat.AwardToWire(award), C_EncodingUtil.DeserializeCBOR(ns.awardsSent[1].payload:sub(2)))
+    for _, line in ipairs(ns.chat) do
+      assert.is_nil(line.text:find("goes to", 1, true))
+    end
+    assert.equals("Gave 1 item by your rules", ns.reserves.rolls.GetAutoAssignNote().text)
+  end)
+
+  it("adds a rule from the options window, our own name as self, and refuses a repeat or a bad value", function()
+    local ns = lootMaster({})
+    local rolls = ns.reserves.rolls
+    assert.is_true(rolls.AddAutoAssignRule({ match = "quality", quality = 0, target = "Me Self" }))
+    assert.is_true(rolls.AddAutoAssignRule({ match = "item", itemId = 2101, target = " Rowzy Forsen " }))
+    assert.same({
+      { match = "quality", quality = 0, target = "self" },
+      { match = "item", itemId = 2101, target = "Rowzy Forsen" },
+    }, rolls.GetAutoAssignRules())
+    assert.same({ false, "There's a rule for that already, remove it first." }, { rolls.AddAutoAssignRule({ match = "quality", quality = 0, target = "Ola Nordmann" }) })
+    assert.same({ false, "Pick a quality from poor to epic." }, { rolls.AddAutoAssignRule({ match = "quality", quality = 5, target = "self" }) })
+    assert.same({ false, "Type the item's id." }, { rolls.AddAutoAssignRule({ match = "item", itemId = 0, target = "self" }) })
+    rolls.RemoveAutoAssignRule(1)
+    assert.same({ { match = "item", itemId = 2101, target = "Rowzy Forsen" } }, rolls.GetAutoAssignRules())
+  end)
+
+  it("writes no award when the client can't give", function()
+    local ns = lootMaster({ { match = "quality", quality = 0, target = "Rowzy Forsen" } }, { candidates = false })
+    ns.reserves.OnLootWindow(window)
+    assert.same({}, WowUtilsDB.localData.awards)
+    assert.is_nil(ns.reserves.rolls.GetAutoAssignNote())
   end)
 end)
 

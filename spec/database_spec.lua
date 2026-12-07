@@ -36,6 +36,16 @@ describe("soft reserve stores in the saved variables", function()
     assert.is_nil(localData.awards)
     assert.is_nil(localData.presence)
     assert.is_nil(WowUtilsDB.options.plusOnes)
+    assert.is_nil(WowUtilsDB.options.autoAssign)
+  end)
+
+  it("back-fill auto assign off with no rules, and keep the rules once set", function()
+    loadDatabase(false)
+    assert.same({ enabled = false, rules = {} }, WowUtilsDB.options.autoAssign)
+    local db = WowUtilsDB
+    db.options.autoAssign.rules[1] = { match = "quality", quality = 0, target = "self" }
+    loadDatabase(false, db)
+    assert.same({ { match = "quality", quality = 0, target = "self" } }, WowUtilsDB.options.autoAssign.rules)
   end)
 
   it("back-fill the host's +1 option off, and keep it once set", function()

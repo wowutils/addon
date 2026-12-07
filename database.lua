@@ -445,6 +445,9 @@ if ns.IsForever then
   if not WowUtilsDB.options.plusOnes then -- added on 1.0.12, the host's roll order
     WowUtilsDB.options.plusOnes = { orderMainSpec = false }
   end
+  if not WowUtilsDB.options.autoAssign then -- added on 1.0.12, the master looter's rules, never synced
+    WowUtilsDB.options.autoAssign = { enabled = false, rules = {} }
+  end
 end
 ---@type wowutils_ownChar|wowutils_ownChar_forever
 local charDB = WowUtilsDB.ownCharacters[ns.me.guid]

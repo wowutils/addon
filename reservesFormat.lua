@@ -41,6 +41,7 @@ local strsub, strfind, strchar, strbyte = string.sub, string.find, string.char, 
 ---@field at number
 ---@field instanceId number?
 ---@field heardFrom string? on awards heard from a guildmate: the sender's slug as the game client named them. never in a results string
+---@field autoAssigned boolean? on our own awards an auto assign rule gave. never on the wire
 ---@class wowutils_reservesFormat
 ns.reservesFormat = {
   listStringVersion = 1, -- newest WUL<n>: paste string we read
@@ -1019,6 +1020,75 @@ function ns.reservesFormat.CountPlusOnes(awards, listCode)
     end
   end
   return counts
+end
+--#end region
+
+--#region auto assign
+-- Gargul's PackMule: the master looter's rules hand items straight to someone, with no roll
+
+---@class wowutils_autoAssignRule
+---@field match "quality"|"item"
+---@field quality number? 0-4, poor to epic, on a quality rule
+---@field itemId number? on an item rule
+---@field target string "Name Surname", or "self" for whoever runs the rules
+
+ns.reservesFormat.maxAutoAssignRules = 20
+-- lists carry no quality floor of their own. epics are what raids reserve, a reserved item below that is
+-- kept back by its reserve
+ns.reservesFormat.minReserveQuality = 4
+-- with no list active, a quality rule above uncommon never gives: raid loot handed out by mistake
+ns.reservesFormat.maxQualityWithoutList = 2
+
+---Checks a rule as the options window hands it in, keeping only what a rule defines.
+---@param raw any
+---@return wowutils_autoAssignRule? rule
+---@return string? err for the player
+function ns.reservesFormat.ParseAutoAssignRule(raw)
+  if type(raw) ~= "table" then return nil, "That isn't a rule." end
+  local target = raw.target == "self" and "self" or private.cleanText(raw.target, 48)
+  if not (target == "self" or ns.helpers.NormalizeCharacterName(target)) then return nil, "Name who gets the items." end
+  if raw.match == "quality" then
+    local quality = private.cleanInteger(raw.quality)
+    if not quality or quality > 4 then return nil, "Pick a quality from poor to epic." end
+    return { match = "quality", quality = quality, target = target }
+  elseif raw.match == "item" then
+    local itemId = private.cleanInteger(raw.itemId)
+    if not itemId or itemId == 0 then return nil, "Type the item's id." end
+    return { match = "item", itemId = itemId, target = target }
+  end
+  return nil, "A rule matches a quality or an item."
+end
+
+---The rule an item in the loot window goes out by. An item rule wins over a quality rule. A reason comes
+---back when a rule matched but the item is kept back.
+---@param rules wowutils_autoAssignRule[]
+---@param itemId number
+---@param quality number? as the loot window reads it
+---@param list wowutils_reserveList? the active list
+---@return wowutils_autoAssignRule? rule
+---@return string? reason why a matching item is kept back
+function ns.reservesFormat.MatchAutoAssign(rules, itemId, quality, list)
+  local rule
+  for _, candidate in ipairs(rules) do
+    if candidate.match == "item" and candidate.itemId == itemId then
+      rule = candidate
+      break
+    elseif not rule and candidate.match == "quality" and quality ~= nil and candidate.quality == quality then
+      rule = candidate
+    end
+  end
+  if not rule then return nil end
+  if list then
+    local soft, hard = ns.reservesFormat.GetItemReserves(list, itemId)
+    if #soft > 0 or #hard > 0 then return nil, sformat("reserved on %s", list.code) end
+    if quality == nil then return nil, "its quality is unknown" end
+    if quality >= ns.reservesFormat.minReserveQuality then
+      return nil, sformat("quality %d is at or above what %s reserves", quality, list.code)
+    end
+  elseif rule.match == "quality" and rule.quality > ns.reservesFormat.maxQualityWithoutList then
+    return nil, sformat("a quality %d rule with no list active", rule.quality)
+  end
+  return rule
 end
 --#end region
 
