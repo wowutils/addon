@@ -82,7 +82,7 @@ local currentUsage = {
   reservesAward = "Y",
   rollStart = "Z",
   rollChoice = "a",
-  --["b"] = nil,
+  reservesAwardUndo = "b",
   --["c"] = nil,
   --["d"] = nil,
   --["e"] = nil,
@@ -746,7 +746,7 @@ ns.mapping = {
       db.dungeonsUpdated = timestamp
       db.lastUpdateReceived = GetServerTime()
     end,
-    -- soft reserves. these come from the group, not the guild, the award aside. the parsers only read
+    -- soft reserves. these come from the group, not the guild, the award and its undo aside. the parsers only read
     -- the payload, who may send what is decided in reserves.lua. no configVersion/dbVersion guard:
     -- reserves carry their own protocol version, so a bump for guild data never cuts reserves off
     -- between addon versions
@@ -790,7 +790,12 @@ ns.mapping = {
       local id, choice = strsplit("^", str, 2)
       ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.rollChoice, { id = id, choice = choice }, channel, sender)
     end,
-    --["b"] = nil,
+    [currentUsage.reservesAwardUndo] = function(configVersion, dbVersion, str, db, key, channel, sender) -- b
+      if not ns.reserves or channel ~= "GUILD" then return end
+      local t = ns.mapping.SafeDeserializeCBOR(str)
+      if type(t) ~= "table" then return end
+      ns.reserves.OnGuildAwardUndo(t, sender, key)
+    end,
     --["c"] = nil,
     --["d"] = nil,
     --["e"] = nil,
@@ -1352,6 +1357,10 @@ function ns.mapping.GetMsgData(context, data, timestamp, key)
     ---@cast data {id:string, choice:string}
     return sformat("%s%s^%s", currentUsage.rollChoice, data.id, data.choice)
   end
+  if context == ns.enums.context.reservesAwardUndo then
+    ---@cast data wowutils_award
+    return sformat("%s%s", currentUsage.reservesAwardUndo, SerializeCBOR({ id = data.id, undone = data.undone }))
+  end
   geterrorhandler()("Unknown context: " .. tostring(context))
   return ""
 end
@@ -1373,6 +1382,7 @@ ns.mapping.reservesDataTypes = {
   [ns.enums.addonMessagesTypes.reservesVersionPing] = currentUsage.reservesVersionPing,
   [ns.enums.addonMessagesTypes.reservesVersionPong] = currentUsage.reservesVersionPong,
   [ns.enums.addonMessagesTypes.reservesAward] = currentUsage.reservesAward,
+  [ns.enums.addonMessagesTypes.reservesAwardUndo] = currentUsage.reservesAwardUndo,
   [ns.enums.addonMessagesTypes.rollStart] = currentUsage.rollStart,
   [ns.enums.addonMessagesTypes.rollChoice] = currentUsage.rollChoice,
 }

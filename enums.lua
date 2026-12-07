@@ -45,6 +45,7 @@ ns.enums = {
     reservesVersionPing = "reservesVersionPing",
     reservesVersionPong = "reservesVersionPong",
     reservesAward = "reservesAward",
+    reservesAwardUndo = "reservesAwardUndo",
     rollStart = "rollStart",
     rollChoice = "rollChoice",
   },
@@ -77,7 +78,8 @@ ns.enums = {
     reservesAward = "X", -- host -> guild, one award. the only soft reserve type on GUILD
     rollStart = "Y", -- host -> raid, a roll opened: id, item, seconds
     rollChoice = "Z", -- raider -> raid, the button picked for a roll: id, SR/MS/OS
-    -- A-Z are all taken, the next type is lowercase ("a")
+    -- A-Z are all taken, types go on in lowercase
+    reservesAwardUndo = "a", -- host -> guild, an award its loot master took back: id, time
   },
   ---@class wowutils_enums_chatChannels
   chatChannels = {

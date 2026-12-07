@@ -24,6 +24,9 @@ local function newAddon(opts)
       OnGuildAward = function(data, sender, sourceId)
         table.insert(ns.received, { msgType = "X", data = data, channel = "GUILD", sender = sender, sourceId = sourceId })
       end,
+      OnGuildAwardUndo = function(data, sender, sourceId)
+        table.insert(ns.received, { msgType = "a", data = data, channel = "GUILD", sender = sender, sourceId = sourceId })
+      end,
     }
   end
   ns.inflated = 0
@@ -140,8 +143,9 @@ describe("raid list share", function()
     local ns = newAddon({ inGroup = true, inRaid = true })
     local handler = ns.communication.msgHandlers.wowutilsS
     local reachedGuildData = 0
-    ns.mapping.toRealData.b = function() reachedGuildData = reachedGuildData + 1 end
-    local message = ns.encodeMessage("A", "bdata")
+    -- a data type no message uses yet, standing in for any guild data parser
+    ns.mapping.toRealData.z = function() reachedGuildData = reachedGuildData + 1 end
+    local message = ns.encodeMessage("A", "zdata")
     handler("wowutilsS", message, "RAID", "Someone Else")
     assert.equals(0, reachedGuildData)
     handler("wowutilsS", message, "GUILD", "Someone Else") -- the same message where it belongs
@@ -203,6 +207,44 @@ describe("raid list share", function()
     local handler = ns.communication.msgHandlers.wowutilsS
     handler("wowutilsS", ns.encodeMessage("A", payload, nil, true), "GUILD", "Someone Else") -- the cbor path
     handler("wowutilsS", ns.encodeMessage("A", "~unknown@" .. payload), "GUILD", "Someone Else") -- the @ split
+    assert.same({}, ns.received)
+  end)
+
+  it("carries an award's undo to every guildmate over the guild channel", function()
+    local ns = newAddon({ inGroup = true, inRaid = true })
+    local award = { id = "Player-6000-0A1B2C3D:1765313000:17078:1", itemId = 17078, winner = "Tamsin Vale", undone = 1765313060 }
+    ns.communication.SendAwardUndo(award.id, ns.mapping.GetMsgData(ns.enums.context.reservesAwardUndo, award))
+    assert.equals(1, #ns.wire)
+    assert.equals("guild", ns.wire[1].distribution)
+    assert.matches("^a0010011", ns.wire[1].text) -- flagged as cbor
+    ns.deliver("Host Leader")
+    assert.same({ { msgType = "a", data = { id = award.id, undone = 1765313060 }, channel = "GUILD", sender = "Host Leader", sourceId = "6000-0A1B2C3D" } }, ns.received)
+  end)
+
+  it("never hands an undo to the guild data paths", function()
+    local ns = newAddon({ inGroup = true, inRaid = true })
+    local payload = ns.mapping.GetMsgData(ns.enums.context.reservesAwardUndo, { id = "Player-6000-0B0B0B0B:1765313000:17078:1", undone = 1765313060 })
+    assert.matches("^b", payload)
+    local reachedParser = 0
+    local parser = ns.mapping.toRealData.b
+    ns.mapping.toRealData.b = function(...)
+      reachedParser = reachedParser + 1
+      return parser(...)
+    end
+    local handler = ns.communication.msgHandlers.wowutilsS
+    handler("wowutilsS", ns.encodeMessage("A", payload, nil, true), "GUILD", "Someone Else") -- the cbor path
+    handler("wowutilsS", ns.encodeMessage("A", "~unknown@" .. payload), "GUILD", "Someone Else") -- the @ split
+    handler("wowutilsS", ns.encodeMessage("X", payload, nil, true), "GUILD", "Someone Else") -- the award's own type
+    assert.equals(0, reachedParser)
+    assert.same({}, ns.received)
+  end)
+
+  it("keeps undos off group channels and drops an oversized one before inflating it", function()
+    local ns = newAddon({ inGroup = true, inRaid = true })
+    local payload = ns.mapping.GetMsgData(ns.enums.context.reservesAwardUndo, { id = "Player-6000-0B0B0B0B:1765313000:17078:1", undone = 1765313060 })
+    ns.communication.msgHandlers.wowutilsS("wowutilsS", ns.encodeMessage("a", payload, nil, true), "RAID", "Someone Else")
+    ns.communication.msgHandlers.wowutilsS("wowutilsS", "a0010011S6000-0B0B0B0B@" .. string.rep("A", 300), "GUILD", "Someone Else")
+    assert.equals(0, ns.inflated)
     assert.same({}, ns.received)
   end)
 

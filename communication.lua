@@ -46,17 +46,23 @@ local groupMessageTypes = {
   [ns.enums.addonMessagesTypes.rollStart] = true,
   [ns.enums.addonMessagesTypes.rollChoice] = true,
 }
--- the list share and the award are cbor, flagged as such in the header
+-- the list share, the award and its undo are cbor, flagged as such in the header
 local cborMessageTypes = {
   [ns.enums.addonMessagesTypes.reservesListShare] = true,
   [ns.enums.addonMessagesTypes.reservesAward] = true,
+  [ns.enums.addonMessagesTypes.reservesAwardUndo] = true,
 }
--- an award goes to the guild instead, so every guildmate's file carries it to the bridge. 1.0.11 has no
--- parser for its data type and drops it, with an error popup in debug mode. it stays flagged as cbor:
--- unflagged, 1.0.11 splits it on "@" and could hand binary fragments to its own parsers
+-- an award and its undo go to the guild instead, so every guildmate's file carries them to the bridge.
+-- 1.0.11 has no parser for their data types and drops them, with an error popup in debug mode. they
+-- stay flagged as cbor: unflagged, 1.0.11 splits them on "@" and could hand binary fragments to its own
+-- parsers
 local awardType = ns.enums.addonMessagesTypes.reservesAward
-local maxAwardPayload = 2*1024
-local maxAwardData = 4*1024
+local undoType = ns.enums.addonMessagesTypes.reservesAwardUndo
+-- the most each may carry, compressed then inflated. an undo is only an id and a time
+local guildReservesCaps = {
+  [awardType] = { payload = 2*1024, data = 4*1024 },
+  [undoType] = { payload = 256, data = 256 },
+}
 local groupDistributions = { RAID = true, PARTY = true, INSTANCE_CHAT = true }
 -- base64 of a zlib'd list share is a few KB, anything far past that is dropped before it is inflated.
 -- zlib tops out around 1000:1, so a crafted 16 KB payload can still inflate to roughly 12 MB once
@@ -89,14 +95,15 @@ ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, s
     private.dispatchReserves(msgType, compressedData, maxGroupData, configVersion, dbVersion, id, channel, sender)
     return
   end
-  if msgType == awardType then
+  local caps = guildReservesCaps[msgType]
+  if caps then
     -- only the GUILD channel gets this far. a client without reserves (retail) doesn't decompress it
     if not ns.reserves then return end
-    if type(compressedData) ~= "string" or #compressedData > maxAwardPayload then
-      ns.Debug.print("dropping an oversized award from '%s' (#%s)", sender, compressedData and #compressedData or 0)
+    if type(compressedData) ~= "string" or #compressedData > caps.payload then
+      ns.Debug.print("dropping an oversized '%s' message from '%s' (#%s)", msgType, sender, compressedData and #compressedData or 0)
       return
     end
-    private.dispatchReserves(msgType, compressedData, maxAwardData, configVersion, dbVersion, idType == "S" and id or nil, channel, sender)
+    private.dispatchReserves(msgType, compressedData, caps.data, configVersion, dbVersion, idType == "S" and id or nil, channel, sender)
     return
   end
   if msgType == ns.enums.addonMessagesTypes.fullCharacterSyncRequest then
@@ -474,6 +481,7 @@ local typePrio = { -- lower goes first
   [msgTypes.reservesListShare] = 2,
   -- small and written once per item, ahead of the item and crafting caches that can queue for minutes
   [msgTypes.reservesAward] = 2,
+  [msgTypes.reservesAwardUndo] = 2,
 }
 local defaultPrio = 3
 local agingStep = 30 -- seconds waited per prio level gained, keeps low prio from starving
@@ -999,6 +1007,14 @@ end
 function ns.communication.SendAward(awardId, payload)
   if not IsInGuild() then return end
   private.sendAddonMessage(awardType, payload, ns.enums.chatChannels.guild, nil, true, { subKey = awardId })
+end
+
+---An award's undo to the guild, keyed by the award id like the award.
+---@param awardId string
+---@param payload string built by ns.mapping.GetMsgData
+function ns.communication.SendAwardUndo(awardId, payload)
+  if not IsInGuild() then return end
+  private.sendAddonMessage(undoType, payload, ns.enums.chatChannels.guild, nil, true, { subKey = awardId })
 end
 
 function ns.communication.guildStatusUpdate()
