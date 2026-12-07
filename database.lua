@@ -111,10 +111,7 @@ end
 
 ---@class wowutilsLocalData
 ---@field lootWindows table<string, wowutilsLocalData_lootWindowData>
----@field reserves wowutils_reservesStore soft reserve lists, forever only
----@field awards table<string, wowutils_award> award log (formats.md F4), keyed by award id, forever only
----@field presence table<string, wowutils_presence> raid members per list code (formats.md F4b), forever only
----@field softresLog string[] last 200 soft reserve log lines, kept without debug mode so a real raid leaves a trace
+---@field reserves wowutils_reservesStore soft reserves, forever only
 
 ---@class wowutilsLocalData_lootWindowData
 ---@field seen number
@@ -412,23 +409,34 @@ end
 if not WowUtilsDB.localData.lootWindows then -- installs from before lootWindows existed
   WowUtilsDB.localData.lootWindows = {}
 end
--- soft reserves are forever only, back-filled like everything above. localData never goes out to
--- guildmates, so neither dbVersion nor configVersion has to move for these
+-- soft reserves, forever only. localData never goes out to guildmates, so neither dbVersion nor
+-- configVersion has to move for these
 if ns.IsForever then
-  if not WowUtilsDB.localData.reserves then
-    WowUtilsDB.localData.reserves = { lists = {} }
+  local localData = WowUtilsDB.localData
+  if not localData.reserves then -- added on 1.0.12
+    localData.reserves = {}
   end
-  if not WowUtilsDB.localData.reserves.lists then
-    WowUtilsDB.localData.reserves.lists = {}
+  local reserves = localData.reserves
+  -- test builds before 1.0.12 kept these at the top of localData
+  for oldKey, newKey in pairs({ awards = "awards", presence = "presence", softresLog = "log" }) do
+    if localData[oldKey] then
+      if not reserves[newKey] then
+        reserves[newKey] = localData[oldKey]
+      end
+      localData[oldKey] = nil
+    end
   end
-  if not WowUtilsDB.localData.awards then
-    WowUtilsDB.localData.awards = {}
+  if not reserves.lists then -- added on 1.0.12
+    reserves.lists = {}
   end
-  if not WowUtilsDB.localData.presence then -- who was in the raid per list code (formats.md F4b)
-    WowUtilsDB.localData.presence = {}
+  if not reserves.awards then -- added on 1.0.12
+    reserves.awards = {}
   end
-  if not WowUtilsDB.localData.softresLog then -- what the soft reserve code detected and did, /wu sr log
-    WowUtilsDB.localData.softresLog = {}
+  if not reserves.presence then -- added on 1.0.12, who was in the raid per list code
+    reserves.presence = {}
+  end
+  if not reserves.log then -- added on 1.0.12, what the reserve code detected and did, /wu sr log
+    reserves.log = {}
   end
 end
 ---@type wowutils_ownChar|wowutils_ownChar_forever
@@ -998,11 +1006,11 @@ do
       WowUtilsDB.localData.lootWindows[k] = nil
     end
     -- awards wait for the bridge (or a results paste) far longer than loot windows do
-    local prunedAwards = ns.reservesFormat.PruneAwards(WowUtilsDB.localData.awards, GetServerTime())
+    local prunedAwards = ns.reservesFormat.PruneAwards(WowUtilsDB.localData.reserves.awards, GetServerTime())
     if prunedAwards > 0 then
       ns.Debug.print("removed %s award(s) older than 30 days", prunedAwards)
     end
-    local prunedPresence = ns.reservesFormat.PrunePresence(WowUtilsDB.localData.presence, GetServerTime())
+    local prunedPresence = ns.reservesFormat.PrunePresence(WowUtilsDB.localData.reserves.presence, GetServerTime())
     if prunedPresence > 0 then
       ns.Debug.print("removed %s presence record(s) older than 30 days", prunedPresence)
     end

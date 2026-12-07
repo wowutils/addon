@@ -54,6 +54,94 @@ local function decodeBase64(str)
 end
 --#endregion
 
+--#region cbor, the subset C_EncodingUtil writes for plain lua tables
+local function cborHead(major, n)
+  local base = major * 32
+  if n < 24 then return string.char(base + n) end
+  if n < 256 then return string.char(base + 24, n) end
+  if n < 65536 then return string.char(base + 25, math.floor(n / 256), n % 256) end
+  if n < 4294967296 then
+    return string.char(base + 26, math.floor(n / 16777216) % 256, math.floor(n / 65536) % 256, math.floor(n / 256) % 256, n % 256)
+  end
+  error("cbor stub: integer too large")
+end
+
+local function isSequence(t)
+  local n = #t
+  for k in pairs(t) do
+    if type(k) ~= "number" or k < 1 or k > n or k % 1 ~= 0 then return false end
+  end
+  return n > 0
+end
+
+local encodeCbor
+function encodeCbor(v, out)
+  local kind = type(v)
+  if kind == "boolean" then
+    out[#out + 1] = string.char(v and 0xF5 or 0xF4)
+  elseif kind == "number" then
+    if v % 1 ~= 0 then error("cbor stub: floats aren't needed") end
+    out[#out + 1] = v >= 0 and cborHead(0, v) or cborHead(1, -1 - v)
+  elseif kind == "string" then
+    out[#out + 1] = cborHead(3, #v) .. v
+  elseif kind == "table" then
+    if isSequence(v) then
+      out[#out + 1] = cborHead(4, #v)
+      for i = 1, #v do encodeCbor(v[i], out) end
+    else
+      local keys = {}
+      for k in pairs(v) do keys[#keys + 1] = k end
+      table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+      out[#out + 1] = cborHead(5, #keys)
+      for _, k in ipairs(keys) do
+        encodeCbor(k, out)
+        encodeCbor(v[k], out)
+      end
+    end
+  else
+    error("cbor stub: can't encode a " .. kind)
+  end
+end
+
+local decodeCbor
+function decodeCbor(s, pos)
+  local ib = s:byte(pos)
+  if not ib then error("cbor stub: truncated") end
+  local major, ai = math.floor(ib / 32), ib % 32
+  pos = pos + 1
+  local n = ai
+  if ai == 24 then n = s:byte(pos); pos = pos + 1
+  elseif ai == 25 then n = s:byte(pos) * 256 + s:byte(pos + 1); pos = pos + 2
+  elseif ai == 26 then
+    n = ((s:byte(pos) * 256 + s:byte(pos + 1)) * 256 + s:byte(pos + 2)) * 256 + s:byte(pos + 3); pos = pos + 4
+  elseif ai > 26 then
+    if major == 7 and ai == 20 then return false, pos end
+    if major == 7 and ai == 21 then return true, pos end
+    error("cbor stub: unsupported")
+  end
+  if major == 7 and n == 20 then return false, pos end
+  if major == 7 and n == 21 then return true, pos end
+  if major == 0 then return n, pos end
+  if major == 1 then return -1 - n, pos end
+  if major == 2 or major == 3 then return s:sub(pos, pos + n - 1), pos + n end
+  if major == 4 then
+    local t = {}
+    for i = 1, n do t[i], pos = decodeCbor(s, pos) end
+    return t, pos
+  end
+  if major == 5 then
+    local t = {}
+    for _ = 1, n do
+      local k
+      k, pos = decodeCbor(s, pos)
+      t[k], pos = decodeCbor(s, pos)
+    end
+    return t, pos
+  end
+  error("cbor stub: unsupported")
+end
+--#endregion
+
 local function strsplit(delimiters, str, pieces)
   local result = {}
   local pattern = "[" .. delimiters:gsub("[%^%]%-%%]", "%%%0") .. "]"
@@ -129,7 +217,7 @@ function WowStub.reset(opts)
   _G.WOW_PROJECT_ID = _G.WOW_PROJECT_CAMELOT
   _G.LE_PARTY_CATEGORY_INSTANCE = (not opts.noInstanceCategory) and 2 or nil
   _G.date = os.date
-  _G.issecretvalue = opts.secret and function(value) return opts.secret[value] == true end or nil
+  _G.issecretvalue = function(value) return opts.secret ~= nil and opts.secret[value] == true end
   _G.UNKNOWNOBJECT = "Unknown"
   local slots = { HEAD = 1, NECK = 2, SHOULDER = 3, BODY = 4, CHEST = 5, WAIST = 6, LEGS = 7, FEET = 8, WRIST = 9,
     HAND = 10, FINGER1 = 11, FINGER2 = 12, TRINKET1 = 13, TRINKET2 = 14, BACK = 15, MAINHAND = 16, OFFHAND = 17 }
@@ -155,6 +243,16 @@ function WowStub.reset(opts)
     end,
     EncodeBase64 = encodeBase64,
     DecodeBase64 = decodeBase64,
+    SerializeCBOR = function(value)
+      local out = {}
+      encodeCbor(value, out)
+      return table.concat(out)
+    end,
+    DeserializeCBOR = function(s)
+      local value, pos = decodeCbor(s, 1)
+      if pos <= #s then error("cbor stub: trailing data") end
+      return value
+    end,
   }
   _G.C_AddOns = { GetAddOnMetadata = function() return "1.0.11" end }
   _G.C_Timer = {
@@ -204,6 +302,32 @@ function tostringAll(...)
   local out = {}
   for i = 1, select("#", ...) do out[i] = tostring((select(i, ...))) end
   return unpack(out)
+end
+
+---A fresh ns with the Forever config the reserve code reads.
+---@return table
+function WowStub.newNs()
+  return {
+    config = {
+      timestampOffset = 1767225600,
+      currentDBVersion = 1,
+      configVersion = 1,
+      dataSchemaVersion = 5,
+      awardKeepTime = 30 * 24 * 60 * 60,
+      listKeepTime = 30 * 24 * 60 * 60,
+      rollChoiceGrace = 5,
+    },
+  }
+end
+
+---A message's data string, as ns.mapping.GetMsgData builds it, through its parser in mapping.lua.
+---@param ns table
+---@param data string
+---@param sender string
+---@param channel string? RAID by default
+---@param key string? the header's id
+function WowStub.receive(ns, data, sender, channel, key)
+  ns.mapping.toRealData[data:sub(1, 1)](1, 1, data:sub(2), nil, key, channel or "RAID", sender)
 end
 
 ---Runs addon files in order against one ns, as the client does with the toc.

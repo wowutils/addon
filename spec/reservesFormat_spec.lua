@@ -6,7 +6,7 @@ local DAY = 24 * HOUR
 
 local function newAddon()
   WowStub.reset()
-  return WowStub.load({}, { "enums.lua", "helpers.lua", "json.lua", "reservesFormat.lua" })
+  return WowStub.load(WowStub.newNs(), { "enums.lua", "helpers.lua", "json.lua", "reservesFormat.lua" })
 end
 
 local function fixtureList(ns)
@@ -296,13 +296,5 @@ describe("json and size limits", function()
     assert.equals(F.maxItemsPerEntry, #list.entries[1].items)
     assert.equals(F.maxHard, #list.hard)
     assert.equals("list 'BIG' cut at the size limits: 0 entries, 5 items, 20 hard reserves dropped", cut)
-  end)
-
-  it("refuses a list share past the size limit even when it is a valid list", function()
-    local ns = newAddon()
-    local F = ns.reservesFormat
-    local valid = F.EncodeListShare(fixtureList(ns))
-    assert.is_table((F.DecodeListShare(string.rep(" ", 100) .. valid)))
-    assert.is_nil((F.DecodeListShare(string.rep(" ", F.maxListBytes) .. valid)))
   end)
 end)

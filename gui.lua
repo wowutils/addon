@@ -1838,7 +1838,7 @@ function GUI:CreateRollWindow()
     if elapsed < 0.25 then return end
     elapsed = 0
     local session = ns.reserves.rolls.GetSession()
-    if session and GetTime() <= session.endsAt + ns.reservesFormat.rollChoiceGrace + 1 then Refresh() end
+    if session and GetTime() <= session.endsAt + ns.config.rollChoiceGrace + 1 then Refresh() end
   end)
   frame:SetScript("OnShow", Refresh)
 

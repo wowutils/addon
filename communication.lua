@@ -41,13 +41,18 @@ local groupMessageTypes = {
   [ns.enums.addonMessagesTypes.reservesActive] = true,
   [ns.enums.addonMessagesTypes.reservesListShare] = true,
   [ns.enums.addonMessagesTypes.reservesListRequest] = true,
-  [ns.enums.addonMessagesTypes.versionPing] = true,
-  [ns.enums.addonMessagesTypes.versionPong] = true,
+  [ns.enums.addonMessagesTypes.reservesVersionPing] = true,
+  [ns.enums.addonMessagesTypes.reservesVersionPong] = true,
   [ns.enums.addonMessagesTypes.rollStart] = true,
   [ns.enums.addonMessagesTypes.rollChoice] = true,
 }
--- an award goes to the guild instead, so every guildmate's file carries it to the bridge (R5). 1.0.11
--- reads it as guild data: the payload is json, "{" is no data type, and it is dropped with a debug line
+-- the list share and the award are cbor, flagged as such in the header
+local cborMessageTypes = {
+  [ns.enums.addonMessagesTypes.reservesListShare] = true,
+  [ns.enums.addonMessagesTypes.reservesAward] = true,
+}
+-- an award goes to the guild instead, so every guildmate's file carries it to the bridge. 1.0.11 reads
+-- it as cbor guild data of a type it doesn't know and drops it
 local awardType = ns.enums.addonMessagesTypes.reservesAward
 local maxAwardPayload = 2*1024
 local maxAwardData = 4*1024
@@ -80,10 +85,7 @@ ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, s
       ns.Debug.print("dropping an oversized group message from '%s' (#%s)", sender, compressedData and #compressedData or 0)
       return
     end
-    local dataString = private.prepString(compressedData, false)
-    if dataString and #dataString <= maxGroupData then
-      ns.reserves.OnGroupMessage(msgType, dataString, channel, sender)
-    end
+    private.dispatchReserves(msgType, compressedData, maxGroupData, configVersion, dbVersion, id, channel, sender)
     return
   end
   if msgType == awardType then
@@ -93,10 +95,7 @@ ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, s
       ns.Debug.print("dropping an oversized award from '%s' (#%s)", sender, compressedData and #compressedData or 0)
       return
     end
-    local dataString = private.prepString(compressedData, false)
-    if dataString and #dataString <= maxAwardData then
-      ns.reserves.OnGuildAward(dataString, sender, idType == "S" and id or nil)
-    end
+    private.dispatchReserves(msgType, compressedData, maxAwardData, configVersion, dbVersion, idType == "S" and id or nil, channel, sender)
     return
   end
   if msgType == ns.enums.addonMessagesTypes.fullCharacterSyncRequest then
@@ -175,6 +174,25 @@ ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, s
       ns.Debug.print("No handler found for data type: '%s'", dataType)
     end
   end
+end
+---A size checked soft reserve message to its parser in mapping.lua, only the data type its message type carries.
+---@param msgType wowutils_enums_addonMessageTypes
+---@param compressedData string
+---@param maxData number
+---@param configVersion number
+---@param dbVersion number
+---@param key string?
+---@param channel string
+---@param sender string
+function private.dispatchReserves(msgType, compressedData, maxData, configVersion, dbVersion, key, channel, sender)
+  local dataString = private.prepString(compressedData, false)
+  if not dataString or #dataString > maxData then return end
+  local dataType = dataString:sub(1, 1)
+  if dataType ~= ns.mapping.reservesDataTypes[msgType] then
+    ns.Debug.print("dropping a '%s' message carrying data type '%s' from '%s'", msgType, dataType, sender)
+    return
+  end
+  ns.mapping.toRealData[dataType](configVersion, dbVersion, dataString:sub(2), nil, key, channel, sender)
 end
 ns.communication.msgHandlers[prefixes.lowPrio] = ns.communication.msgHandlers[prefixes.normal] -- just use same handler, functionality is the same (at least for now)
 if ns.hasDataAddon then
@@ -441,11 +459,11 @@ local typePrio = { -- lower goes first
   [msgTypes.itemCache] = 5,
   [msgTypes.craftingOrders] = 5,
   -- the raid is waiting on these, they go ahead of guild syncs. the list share is the one big one,
-  -- it still outranks item and crafting caches (R51)
+  -- it still outranks item and crafting caches
   [msgTypes.reservesActive] = 1,
   [msgTypes.reservesListRequest] = 1,
-  [msgTypes.versionPing] = 1,
-  [msgTypes.versionPong] = 1,
+  [msgTypes.reservesVersionPing] = 1,
+  [msgTypes.reservesVersionPong] = 1,
   [msgTypes.rollStart] = 1,
   [msgTypes.rollChoice] = 1,
   [msgTypes.reservesListShare] = 2,
@@ -967,15 +985,15 @@ end
 function ns.communication.SendGroupMessage(addonMessagesType, msgOrBuilder, opts)
   assert(groupMessageTypes[addonMessagesType], "not a group message type")
   if not IsInGroup() then return end
-  private.sendAddonMessage(addonMessagesType, msgOrBuilder, ns.enums.chatChannels.group, nil, false, opts)
+  private.sendAddonMessage(addonMessagesType, msgOrBuilder, ns.enums.chatChannels.group, nil, cborMessageTypes[addonMessagesType] == true, opts)
 end
 
----One award to the guild (R5). Keyed by the award id, so awards handed out together each go out.
+---One award to the guild. Keyed by the award id, so awards handed out together each go out.
 ---@param awardId string
----@param payload string the award's json
+---@param payload string built by ns.mapping.GetMsgData
 function ns.communication.SendAward(awardId, payload)
   if not IsInGuild() then return end
-  private.sendAddonMessage(awardType, payload, ns.enums.chatChannels.guild, nil, false, { subKey = awardId })
+  private.sendAddonMessage(awardType, payload, ns.enums.chatChannels.guild, nil, true, { subKey = awardId })
 end
 
 function ns.communication.guildStatusUpdate()

@@ -494,8 +494,7 @@ if ns.IsRetail then return end
 -- forever helpers
 
 function ns.helpers.Forever_FullName(unit)
-  local firstName, lastName = UnitName(unit or "player")
-  return firstName .. " " .. lastName
+  return ns.helpers.Forever_GetFullName(unit)
 end
 
 function ns.helpers.Forever_GetSlug(unit)
@@ -503,7 +502,14 @@ function ns.helpers.Forever_GetSlug(unit)
   return (firstName .. "-" .. lastName):lower()
 end
 
+---"Name Surname", the first name alone when the client has no surname, nil for a unit it can't name
+---@param unit string?
+---@return string?
 function ns.helpers.Forever_GetFullName(unit)
   local firstName, lastName = UnitName(unit or "player")
-  return firstName .. " " .. lastName
+  if not firstName or firstName == UNKNOWNOBJECT then return nil end
+  if lastName and lastName ~= "" then
+    return firstName .. " " .. lastName
+  end
+  return firstName
 end

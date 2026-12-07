@@ -74,14 +74,14 @@ local currentUsage = {
   craftingOrders = "Q",
   lockouts = "R",
   dungeonsDone = "S",
-  --["T"] = nil,
-  --["U"] = nil,
-  --["V"] = nil,
-  --["W"] = nil,
-  --["X"] = nil,
-  --["Y"] = nil,
-  --["Z"] = nil,
-  --["a"] = nil,
+  reservesActive = "T",
+  reservesListShare = "U",
+  reservesListRequest = "V",
+  reservesVersionPing = "W",
+  reservesVersionPong = "X",
+  reservesAward = "Y",
+  rollStart = "Z",
+  rollChoice = "a",
   --["b"] = nil,
   --["c"] = nil,
   --["d"] = nil,
@@ -745,15 +745,57 @@ ns.mapping = {
       ns.database.DataRefreshed(ns.enums.context.dungeonsDone, db)
       db.dungeonsUpdated = timestamp
       db.lastUpdateReceived = GetServerTime()
-    end
-    --["T"] = nil,
-    --["U"] = nil,
-    --["V"] = nil,
-    --["W"] = nil,
-    --["X"] = nil,
-    --["Y"] = nil,
-    --["Z"] = nil,
-    --["a"] = nil,
+    end,
+    -- soft reserves. these come from the group, not the guild, the award aside. the parsers only read
+    -- the payload, who may send what is decided in reserves.lua
+    [currentUsage.reservesActive] = function(configVersion, dbVersion, str, db, key, channel, sender) -- T
+      if configVersion > ns.config.configVersion or dbVersion > ns.config.currentDBVersion then return end
+      if not ns.reserves or channel == "GUILD" then return end
+      local code, fingerprint = strsplit("^", str, 2)
+      ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.reservesActive, { code = code, fingerprint = fingerprint }, channel, sender)
+    end,
+    [currentUsage.reservesListShare] = function(configVersion, dbVersion, str, db, key, channel, sender) -- U
+      if configVersion > ns.config.configVersion or dbVersion > ns.config.currentDBVersion then return end
+      if not ns.reserves or channel == "GUILD" then return end
+      local t = ns.mapping.SafeDeserializeCBOR(str)
+      if type(t) ~= "table" then return end
+      ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.reservesListShare, t, channel, sender)
+    end,
+    [currentUsage.reservesListRequest] = function(configVersion, dbVersion, str, db, key, channel, sender) -- V
+      if configVersion > ns.config.configVersion or dbVersion > ns.config.currentDBVersion then return end
+      if not ns.reserves or channel == "GUILD" then return end
+      ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.reservesListRequest, str, channel, sender)
+    end,
+    [currentUsage.reservesVersionPing] = function(configVersion, dbVersion, str, db, key, channel, sender) -- W
+      if configVersion > ns.config.configVersion or dbVersion > ns.config.currentDBVersion then return end
+      if not ns.reserves or channel == "GUILD" then return end
+      ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.reservesVersionPing, true, channel, sender)
+    end,
+    [currentUsage.reservesVersionPong] = function(configVersion, dbVersion, str, db, key, channel, sender) -- X
+      if configVersion > ns.config.configVersion or dbVersion > ns.config.currentDBVersion then return end
+      if not ns.reserves or channel == "GUILD" then return end
+      local version, protocol, name = strsplit("^", str, 3)
+      ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.reservesVersionPong, { version = version, protocol = tonumber(protocol) or 0, name = name }, channel, sender)
+    end,
+    [currentUsage.reservesAward] = function(configVersion, dbVersion, str, db, key, channel, sender) -- Y
+      if configVersion > ns.config.configVersion or dbVersion > ns.config.currentDBVersion then return end
+      if not ns.reserves or channel ~= "GUILD" then return end
+      local t = ns.mapping.SafeDeserializeCBOR(str)
+      if type(t) ~= "table" then return end
+      ns.reserves.OnGuildAward(t, sender, key)
+    end,
+    [currentUsage.rollStart] = function(configVersion, dbVersion, str, db, key, channel, sender) -- Z
+      if configVersion > ns.config.configVersion or dbVersion > ns.config.currentDBVersion then return end
+      if not ns.reserves or channel == "GUILD" then return end
+      local id, itemId, seconds, itemLink = strsplit("^", str, 4)
+      ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.rollStart, { id = id, itemId = tonumber(itemId), seconds = tonumber(seconds), itemLink = itemLink }, channel, sender)
+    end,
+    [currentUsage.rollChoice] = function(configVersion, dbVersion, str, db, key, channel, sender) -- a
+      if configVersion > ns.config.configVersion or dbVersion > ns.config.currentDBVersion then return end
+      if not ns.reserves or channel == "GUILD" then return end
+      local id, choice = strsplit("^", str, 2)
+      ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.rollChoice, { id = id, choice = choice }, channel, sender)
+    end,
     --["b"] = nil,
     --["c"] = nil,
     --["d"] = nil,
@@ -1285,6 +1327,37 @@ function ns.mapping.GetMsgData(context, data, timestamp, key)
     end
     return sformat("%s%s?%s", currentUsage.dungeonsDone, ns.mapping.timestamp.ToValue(timestamp or 0), tconcat(temp, "^"))
   end
+  if context == ns.enums.context.reservesActive then
+    ---@cast data wowutils_reserveList
+    return sformat("%s%s^%s", currentUsage.reservesActive, data.code, ns.reservesFormat.Fingerprint(data))
+  end
+  if context == ns.enums.context.reservesListShare then
+    ---@cast data wowutils_reserveList
+    return sformat("%s%s", currentUsage.reservesListShare, SerializeCBOR(ns.reservesFormat.ToWire(data)))
+  end
+  if context == ns.enums.context.reservesListRequest then
+    ---@cast data string list code
+    return sformat("%s%s", currentUsage.reservesListRequest, data)
+  end
+  if context == ns.enums.context.reservesVersionPing then
+    return sformat("%s?", currentUsage.reservesVersionPing)
+  end
+  if context == ns.enums.context.reservesVersionPong then
+    ---@cast data {version:string, protocol:number, name:string}
+    return sformat("%s%s^%d^%s", currentUsage.reservesVersionPong, data.version, data.protocol, data.name)
+  end
+  if context == ns.enums.context.reservesAward then
+    ---@cast data wowutils_award
+    return sformat("%s%s", currentUsage.reservesAward, SerializeCBOR(ns.reservesFormat.AwardToWire(data)))
+  end
+  if context == ns.enums.context.rollStart then
+    ---@cast data {id:string, itemId:number, seconds:number, itemLink:string}
+    return sformat("%s%s^%d^%d^%s", currentUsage.rollStart, data.id, data.itemId, data.seconds, data.itemLink)
+  end
+  if context == ns.enums.context.rollChoice then
+    ---@cast data {id:string, choice:string}
+    return sformat("%s%s^%s", currentUsage.rollChoice, data.id, data.choice)
+  end
   geterrorhandler()("Unknown context: " .. tostring(context))
   return ""
 end
@@ -1298,3 +1371,14 @@ function ns.mapping.ConvertPartialGuidToGuid(partialGuid)
 end
 
 ns.mapping.ReadCborPayload = readCborPayload
+-- which data type each soft reserve message type may carry, so a group message can't reach a guild parser
+ns.mapping.reservesDataTypes = {
+  [ns.enums.addonMessagesTypes.reservesActive] = currentUsage.reservesActive,
+  [ns.enums.addonMessagesTypes.reservesListShare] = currentUsage.reservesListShare,
+  [ns.enums.addonMessagesTypes.reservesListRequest] = currentUsage.reservesListRequest,
+  [ns.enums.addonMessagesTypes.reservesVersionPing] = currentUsage.reservesVersionPing,
+  [ns.enums.addonMessagesTypes.reservesVersionPong] = currentUsage.reservesVersionPong,
+  [ns.enums.addonMessagesTypes.reservesAward] = currentUsage.reservesAward,
+  [ns.enums.addonMessagesTypes.rollStart] = currentUsage.rollStart,
+  [ns.enums.addonMessagesTypes.rollChoice] = currentUsage.rollChoice,
+}

@@ -16,7 +16,7 @@ local addon_name, ns = ...
 ---@field characters wowutilsData_import_character[]
 ---@field syncList wowutilsData_import_syncList?
 ---@field wishlistMapping table<string, string>?
----@field reserves {lists: table[]}? added in schema 5, forever only. shape in reservesFormat.lua (formats.md F3)
+---@field reserves {lists: table[]}? added in schema 5, forever only. shape in reservesFormat.lua
 
 ---@class wowutilsData_import_syncList
 ---@field listId string
@@ -306,8 +306,8 @@ function ns.dataImport.ImportDroptimizers()
   if not force and WowUtilsDB.lastDataImport and WowUtilsDB.lastDataImport >= t.writtenAt then return end
   -- the rest only reads fields every version so far carries (4 added optional ones, 5 added reserves),
   -- so a newer envelope is read the same way instead of being refused whole
-  if (tonumber(t.schemaVersion) or 0) > ns.reservesFormat.dataSchemaVersion then
-    ns.Debug.print("data file schema %s is newer than this addon knows (%s)", tostring(t.schemaVersion), ns.reservesFormat.dataSchemaVersion)
+  if (tonumber(t.schemaVersion) or 0) > ns.config.dataSchemaVersion then
+    ns.Debug.print("data file schema %s is newer than this addon knows (%s)", tostring(t.schemaVersion), ns.config.dataSchemaVersion)
   end
 
   -- collect what the file actually contains before deleting anything. this has to be unioned

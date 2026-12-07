@@ -11,10 +11,16 @@ local function newAddon(opts)
     aliases = opts.aliases,
     secret = opts.secret,
   })
-  local ns = WowStub.load({}, { "enums.lua", "helpers.lua", "json.lua", "reservesFormat.lua" })
+  local ns = WowStub.load(WowStub.newNs(), { "enums.lua", "helpers.lua", "json.lua", "reservesFormat.lua" })
   ns.debugMode = opts.debugMode
   ns.me = { name = "Me Self" }
-  ns.events = { eventFrame = CreateFrame("Frame") }
+  ns.events = {
+    eventFrame = CreateFrame("Frame"),
+    RegisterEvent = function(event) ns.registered[event] = true end,
+    UnregisterEvent = function(event) ns.registered[event] = nil end,
+  }
+  ns.registered = {}
+  ns.notifications = { AddMessage = function(text) table.insert(WowStub.printed, text) end }
   ns.DealAfterLoadingScreen = function() end
   ns.print = function(text) table.insert(WowStub.printed, text) end
   ns.sent = {}
@@ -26,7 +32,7 @@ local function newAddon(opts)
   ns.gui = {
     ShowDetail = function(_, title, body) ns.shownDetail = { title = title, body = body } end,
   }
-  _G.WowUtilsDB = { localData = { reserves = { lists = {} }, awards = {}, softresLog = {} } }
+  _G.WowUtilsDB = { localData = { reserves = { lists = {}, awards = {}, presence = {}, log = {} } } }
   ns.tooltipHooks = {}
   _G.TooltipDataProcessor = {
     AddTooltipPostCall = function(dataType, fn) table.insert(ns.tooltipHooks, fn) end,
@@ -50,6 +56,7 @@ local function newAddon(opts)
       table.insert(ns.chat, { text = text, chatType = chatType, target = target })
     end,
   }
+  WowStub.load(ns, { "mapping.lua" })
   WowStub.load(ns, { "reserves.lua" })
   return ns
 end
@@ -81,58 +88,58 @@ local drape = { { itemLink = "|Hitem:17078::|h[Sapphiron Drape]|h", sourceGuid =
 describe("following the host", function()
   it("follows the leader's active list and asks for a list it doesn't hold", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
-    ns.reserves.OnGroupMessage("S", "K7Q2MX^abc", "RAID", "Rowzy Forsen")
+    WowStub.receive(ns, "TK7Q2MX^abc", "Rowzy Forsen")
     assert.equals("K7Q2MX", ns.reserves.GetActiveCode())
-    assert.same({ { msgType = "U", payload = "K7Q2MX" } }, ns.sent)
+    assert.same({ { msgType = "U", payload = "VK7Q2MX" } }, ns.sent)
   end)
 
   it("ignores an active list from someone who isn't the host", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
-    ns.reserves.OnGroupMessage("S", "K7Q2MX^abc", "RAID", "Tamsin Vale")
+    WowStub.receive(ns, "TK7Q2MX^abc", "Tamsin Vale")
     assert.is_nil(ns.reserves.GetActiveCode())
     assert.same({}, ns.sent)
   end)
 
   it("ignores an active code that isn't a code", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
-    ns.reserves.OnGroupMessage("S", "BAD CODE|r^abc", "RAID", "Rowzy Forsen")
+    WowStub.receive(ns, "TBAD CODE|r^abc", "Rowzy Forsen")
     assert.is_nil(ns.reserves.GetActiveCode())
   end)
 
   it("stores the followed list from the host it follows", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
-    local payload = ns.reservesFormat.EncodeListShare(fixtureList(ns))
-    ns.reserves.OnGroupMessage("T", payload, "RAID", "Rowzy Forsen") -- nothing followed yet
+    local payload = ns.mapping.GetMsgData(ns.enums.context.reservesListShare, fixtureList(ns))
+    WowStub.receive(ns, payload, "Rowzy Forsen") -- nothing followed yet
     assert.is_nil(WowUtilsDB.localData.reserves.lists.K7Q2MX)
-    ns.reserves.OnGroupMessage("S", "K7Q2MX^abc", "RAID", "Rowzy Forsen")
-    ns.reserves.OnGroupMessage("T", payload, "RAID", "Rowzy Forsen")
+    WowStub.receive(ns, "TK7Q2MX^abc", "Rowzy Forsen")
+    WowStub.receive(ns, payload, "Rowzy Forsen")
     assert.equals("Tamsin Vale", ns.reserves.GetActiveList().entries[1].name)
   end)
 
   it("never takes a list from another raider while following the host", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
-    ns.reserves.OnGroupMessage("S", "K7Q2MX^abc", "RAID", "Rowzy Forsen")
-    local forged = ns.reservesFormat.EncodeListShare(assert(ns.reservesFormat.ParseList({
+    WowStub.receive(ns, "TK7Q2MX^abc", "Rowzy Forsen")
+    local forged = ns.mapping.GetMsgData(ns.enums.context.reservesListShare, assert(ns.reservesFormat.ParseList({
       code = "K7Q2MX", entries = { { name = "Tamsin Vale", items = { { itemId = 17078, bonus = 99 } } } },
     })))
-    ns.reserves.OnGroupMessage("T", forged, "RAID", "Tamsin Vale")
+    WowStub.receive(ns, forged, "Tamsin Vale")
     assert.is_nil(WowUtilsDB.localData.reserves.lists.K7Q2MX)
   end)
 
   it("stops taking lists from a host who handed leadership on", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
-    ns.reserves.OnGroupMessage("S", "K7Q2MX^abc", "RAID", "Rowzy Forsen")
+    WowStub.receive(ns, "TK7Q2MX^abc", "Rowzy Forsen")
     ns.setLeader("raid3")
-    ns.reserves.OnGroupMessage("T", ns.reservesFormat.EncodeListShare(fixtureList(ns)), "RAID", "Rowzy Forsen")
+    WowStub.receive(ns, ns.mapping.GetMsgData(ns.enums.context.reservesListShare, fixtureList(ns)), "Rowzy Forsen")
     assert.is_nil(WowUtilsDB.localData.reserves.lists.K7Q2MX)
   end)
 
   it("as the host, shares the list with group members who ask, not with strangers", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
     useFixture(ns)
-    ns.reserves.OnGroupMessage("U", "K7Q2MX", "RAID", "Random Stranger")
+    WowStub.receive(ns, "VK7Q2MX", "Random Stranger")
     assert.same({}, ns.sent)
-    ns.reserves.OnGroupMessage("U", "K7Q2MX", "RAID", "Tamsin Vale")
+    WowStub.receive(ns, "VK7Q2MX", "Tamsin Vale")
     assert.equals(1, #ns.sent)
     assert.equals("T", ns.sent[1].msgType)
   end)
@@ -140,13 +147,62 @@ describe("following the host", function()
   it("as the host, keeps its own list whoever sends one", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
     useFixture(ns)
-    local forged = ns.reservesFormat.EncodeListShare(assert(ns.reservesFormat.ParseList({
+    local forged = ns.mapping.GetMsgData(ns.enums.context.reservesListShare, assert(ns.reservesFormat.ParseList({
       code = "K7Q2MX", entries = { { name = "Rowzy Forsen", items = { { itemId = 17078, bonus = 99 } } } },
     })))
-    ns.reserves.OnGroupMessage("T", forged, "RAID", "Rowzy Forsen")
+    WowStub.receive(ns, forged, "Rowzy Forsen")
     ns.reserves.OnLootWindow(drape)
     assert.equals("file", ns.reserves.GetActiveList().source)
     assert.same({ { text = "|Hitem:17078::|h[Sapphiron Drape]|h SR: Tamsin Vale +20", chatType = "RAID" } }, ns.chat)
+  end)
+end)
+
+describe("sharing inside the 30 second window", function()
+  local function sentOf(ns, msgType)
+    local out = {}
+    for _, message in ipairs(ns.sent) do
+      if message.msgType == msgType then table.insert(out, message.payload) end
+    end
+    return out
+  end
+
+  it("sends a list changed just after a share once the window ends", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
+    useFixture(ns)
+    ns.reserves.SetActive("K7Q2MX")
+    assert.equals(1, #sentOf(ns, "T"))
+    WowStub.time = WowStub.time + 5
+    WowUtilsDB.localData.reserves.lists.K7Q2MX.entries[1].items[1].bonus = 30
+    ns.reserves.SetActive("K7Q2MX")
+    assert.equals(1, #sentOf(ns, "T"))
+    WowStub.time = WowStub.time + 25
+    runTimers()
+    local shares = sentOf(ns, "T")
+    assert.equals(2, #shares)
+    local list = ns.reservesFormat.ParseList(C_EncodingUtil.DeserializeCBOR(shares[2]:sub(2)))
+    assert.equals(30, list.entries[1].items[1].bonus)
+  end)
+
+  it("asks again once the window ends when the host's list changed meanwhile", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
+    WowStub.receive(ns, "TK7Q2MX^abc", "Rowzy Forsen")
+    WowStub.time = WowStub.time + 5
+    WowStub.receive(ns, "TK7Q2MX^def", "Rowzy Forsen")
+    assert.equals(1, #sentOf(ns, "U"))
+    WowStub.time = WowStub.time + 25
+    runTimers()
+    assert.equals(2, #sentOf(ns, "U"))
+  end)
+
+  it("doesn't ask again when the list arrived meanwhile", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
+    WowStub.receive(ns, "TK7Q2MX^abc", "Rowzy Forsen")
+    WowStub.time = WowStub.time + 5
+    WowStub.receive(ns, "TK7Q2MX^def", "Rowzy Forsen")
+    WowStub.receive(ns, ns.mapping.GetMsgData(ns.enums.context.reservesListShare, fixtureList(ns)), "Rowzy Forsen")
+    WowStub.time = WowStub.time + 25
+    runTimers()
+    assert.equals(1, #sentOf(ns, "U"))
   end)
 end)
 
@@ -155,30 +211,30 @@ describe("who a sender is", function()
 
   it("doesn't let a first name alone borrow another member's host status", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = bobs, leader = "raid2" })
-    ns.reserves.OnGroupMessage("S", "EVIL^x", "RAID", "Bob")
+    WowStub.receive(ns, "TEVIL^x", "Bob")
     assert.is_nil(ns.reserves.GetActiveCode())
   end)
 
   it("accepts a first name alone when only one member has it", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
-    ns.reserves.OnGroupMessage("S", "K7Q2MX^x", "RAID", "Rowzy")
+    WowStub.receive(ns, "TK7Q2MX^x", "Rowzy")
     assert.equals("K7Q2MX", ns.reserves.GetActiveCode())
   end)
 
   it("asks the client about a spelling it can't match itself, and logs that it did", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2", aliases = { ["Rowzy@Realm"] = "raid2" } })
-    ns.reserves.OnGroupMessage("S", "K7Q2MX^x", "RAID", "Rowzy@Realm")
+    WowStub.receive(ns, "TK7Q2MX^x", "Rowzy@Realm")
     assert.equals("K7Q2MX", ns.reserves.GetActiveCode())
-    assert.matches("resolved to raid2 by client", table.concat(WowUtilsDB.localData.softresLog, "\n"), 1, true)
+    assert.matches("resolved to raid2 by client", table.concat(WowUtilsDB.localData.reserves.log, "\n"), 1, true)
   end)
 end)
 
 describe("one host under master loot", function()
   it("follows the master looter, not the leader", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2", masterLooterRaidIndex = 3 })
-    ns.reserves.OnGroupMessage("S", "LEADER^x", "RAID", "Rowzy Forsen")
+    WowStub.receive(ns, "TLEADER^x", "Rowzy Forsen")
     assert.is_nil(ns.reserves.GetActiveCode())
-    ns.reserves.OnGroupMessage("S", "K7Q2MX^x", "RAID", "Tamsin Vale")
+    WowStub.receive(ns, "TK7Q2MX^x", "Tamsin Vale")
     assert.equals("K7Q2MX", ns.reserves.GetActiveCode())
   end)
 
@@ -191,7 +247,7 @@ describe("one host under master loot", function()
     local asLeader = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1", masterLooterRaidIndex = 3 })
     useFixture(asLeader)
     asLeader.reserves.OnLootWindow(drape)
-    asLeader.events.CHAT_MSG_WHISPER("!sr", "Tamsin Vale")
+    asLeader.reserves.CHAT_MSG_WHISPER("!sr", "Tamsin Vale")
     assert.same({}, asLeader.chat)
   end)
 end)
@@ -200,37 +256,37 @@ describe("!sr", function()
   it("answers a group member by whisper with their reserves", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
     useFixture(ns)
-    ns.events.CHAT_MSG_WHISPER(" !SR ", "Tamsin-Vale")
+    ns.reserves.CHAT_MSG_WHISPER(" !SR ", "Tamsin-Vale")
     assert.same({ { text = "Your reserves on K7Q2MX: item 17078 +20", chatType = "WHISPER", target = "Tamsin-Vale" } }, ns.chat)
   end)
 
   it("answers each raider once per 10 seconds", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
     useFixture(ns)
-    ns.events.CHAT_MSG_WHISPER("!sr", "Tamsin Vale")
-    ns.events.CHAT_MSG_WHISPER("!sr", "Tamsin Vale")
+    ns.reserves.CHAT_MSG_WHISPER("!sr", "Tamsin Vale")
+    ns.reserves.CHAT_MSG_WHISPER("!sr", "Tamsin Vale")
     assert.equals(1, #ns.chat)
     WowStub.time = WowStub.time + 11
-    ns.events.CHAT_MSG_WHISPER("!sr", "Tamsin Vale")
+    ns.reserves.CHAT_MSG_WHISPER("!sr", "Tamsin Vale")
     assert.equals(2, #ns.chat)
   end)
 
   it("ignores strangers, in a group or alone", function()
     local inGroup = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
     useFixture(inGroup)
-    inGroup.events.CHAT_MSG_WHISPER("!sr", "Random Stranger")
+    inGroup.reserves.CHAT_MSG_WHISPER("!sr", "Random Stranger")
     assert.same({}, inGroup.chat)
 
     local alone = newAddon({ inGroup = false })
     useFixture(alone)
-    alone.events.CHAT_MSG_WHISPER("!sr", "Random Stranger")
+    alone.reserves.CHAT_MSG_WHISPER("!sr", "Random Stranger")
     assert.same({}, alone.chat)
   end)
 
   it("answers a whisper to ourselves alone, which is how the reply is tried out", function()
     local ns = newAddon({ inGroup = false })
     useFixture(ns)
-    ns.events.CHAT_MSG_WHISPER("!sr", "Me-Self")
+    ns.reserves.CHAT_MSG_WHISPER("!sr", "Me-Self")
     assert.same({ { text = "You have no reserves on K7Q2MX.", chatType = "WHISPER", target = "Me-Self" } }, ns.chat)
   end)
 
@@ -244,7 +300,7 @@ describe("!sr", function()
   it("ignores a whisper whose text or sender is a secret value", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1", secret = { ["!sr"] = true } })
     useFixture(ns)
-    ns.events.CHAT_MSG_WHISPER("!sr", "Tamsin Vale")
+    ns.reserves.CHAT_MSG_WHISPER("!sr", "Tamsin Vale")
     assert.same({}, ns.chat)
   end)
 end)
@@ -297,9 +353,9 @@ describe("drop announce", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
     useFixture(ns)
     ns.restrictedAddonMessages = true
-    ns.events.CHAT_MSG_WHISPER("!sr", "Tamsin Vale")
-    ns.events.CHAT_MSG_WHISPER("!sr", "Rowzy Forsen")
-    local log = table.concat(WowUtilsDB.localData.softresLog, "\n")
+    ns.reserves.CHAT_MSG_WHISPER("!sr", "Tamsin Vale")
+    ns.reserves.CHAT_MSG_WHISPER("!sr", "Rowzy Forsen")
+    local log = table.concat(WowUtilsDB.localData.reserves.log, "\n")
     assert.matches("whisper reply to 'Tamsin Vale' was dropped", log, 1, true)
     assert.matches("whisper reply to 'Rowzy Forsen' was dropped", log, 1, true)
   end)
@@ -308,7 +364,7 @@ describe("drop announce", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
     useFixture(ns)
     ns.restrictedAddonMessages = true
-    ns.events.CHAT_MSG_WHISPER("!sr", "Tamsin Vale")
+    ns.reserves.CHAT_MSG_WHISPER("!sr", "Tamsin Vale")
     ns.restrictedAddonMessages = false
     ns.reserves.ChatRestrictionsLifted()
     assert.same({}, ns.chat)
@@ -320,7 +376,7 @@ describe("version check", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1", debugMode = true })
     ns.reserves.StartVersionCheck()
     assert.equals("V", ns.sent[1].msgType)
-    ns.reserves.OnGroupMessage("W", "1.0.12^1^Rowzy Forsen", "RAID", "Rowzy Forsen")
+    WowStub.receive(ns, "X1.0.12^1^Rowzy Forsen", "Rowzy Forsen")
     runTimers()
     local rows = {}
     for _, row in ipairs(ns.reserves.lastVersionCheck.rows) do rows[row.name] = row.status end
@@ -330,8 +386,8 @@ describe("version check", function()
   it("counts a recent answer in a second check, when the member stays quiet for 30 seconds", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
     ns.reserves.StartVersionCheck()
-    ns.reserves.OnGroupMessage("W", "1.0.12^1^Rowzy Forsen", "RAID", "Rowzy Forsen")
-    ns.reserves.OnGroupMessage("W", "1.0.12^1^Tamsin Vale", "RAID", "Tamsin Vale")
+    WowStub.receive(ns, "X1.0.12^1^Rowzy Forsen", "Rowzy Forsen")
+    WowStub.receive(ns, "X1.0.12^1^Tamsin Vale", "Tamsin Vale")
     runTimers()
     WowStub.time = WowStub.time + 20
     ns.reserves.StartVersionCheck() -- nobody answers this one, they answered 20 seconds ago
@@ -341,27 +397,28 @@ describe("version check", function()
     end
   end)
 
-  it("forgets answers older than the keep time when the next check starts", function()
+  it("doesn't count an answer older than 30 seconds in the next check", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
-    ns.reserves.OnGroupMessage("W", "1.0.12^1^Rowzy Forsen", "RAID", "Rowzy Forsen")
+    WowStub.receive(ns, "X1.0.12^1^Rowzy Forsen", "Rowzy Forsen")
     WowStub.time = WowStub.time + 20
-    ns.reserves.OnGroupMessage("W", "1.0.12^1^Tamsin Vale", "RAID", "Tamsin Vale")
+    WowStub.receive(ns, "X1.0.12^1^Tamsin Vale", "Tamsin Vale")
     WowStub.time = WowStub.time + 15
     ns.reserves.StartVersionCheck()
-    local kept = {}
-    for slug in pairs(ns.reserves.heardReplies) do table.insert(kept, slug) end
-    assert.same({ "tamsin-vale" }, kept)
+    runTimers()
+    local rows = {}
+    for _, row in ipairs(ns.reserves.lastVersionCheck.rows) do rows[row.name] = row.status end
+    assert.same({ ["Me Self"] = "ok", ["Rowzy Forsen"] = "none", ["Tamsin Vale"] = "ok" }, rows)
   end)
 
   it("answers a ping at most once per 30 seconds", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
-    ns.reserves.OnGroupMessage("V", "?", "RAID", "Rowzy Forsen")
-    ns.reserves.OnGroupMessage("V", "?", "RAID", "Tamsin Vale")
+    WowStub.receive(ns, "W?", "Rowzy Forsen")
+    WowStub.receive(ns, "W?", "Tamsin Vale")
     assert.equals(1, #ns.sent)
     assert.equals("W", ns.sent[1].msgType)
-    assert.equals("1.0.11^1^Me Self", ns.sent[1].payload)
+    assert.equals("X1.0.11^1^Me Self", ns.sent[1].payload)
     WowStub.time = WowStub.time + 31
-    ns.reserves.OnGroupMessage("V", "?", "RAID", "Rowzy Forsen")
+    WowStub.receive(ns, "W?", "Rowzy Forsen")
     assert.equals(2, #ns.sent)
   end)
 end)
@@ -389,7 +446,7 @@ end)
 describe("saved log (R68)", function()
   it("keeps what was detected without debug mode, the last 200 lines", function()
     local ns = newAddon({ inGroup = false })
-    local log = WowUtilsDB.localData.softresLog
+    local log = WowUtilsDB.localData.reserves.log
     assert.matches("item tooltips hooked through TooltipDataProcessor", log[1], 1, true)
     for i = 1, 250 do ns.reserves.Log("line %d", i) end
     assert.equals(200, #log)

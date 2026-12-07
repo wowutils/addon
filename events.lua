@@ -336,3 +336,26 @@ if ns.IsForever then -- loot drop tracking
     ns.randomThings.lootWindows.LOOT_READY(...)
   end
 end
+
+if ns.IsForever then -- soft reserves
+  ns.events.eventFrame:RegisterEvent("CHAT_MSG_WHISPER")
+  function ns.events.CHAT_MSG_WHISPER(...)
+    ns.reserves.CHAT_MSG_WHISPER(...)
+  end
+  ns.events.eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
+  function ns.events.GROUP_ROSTER_UPDATE(...)
+    ns.reserves.GROUP_ROSTER_UPDATE(...)
+  end
+  ns.events.eventFrame:RegisterEvent("LOOT_CLOSED")
+  function ns.events.LOOT_CLOSED(...)
+    ns.reserves.rolls.LOOT_CLOSED(...)
+  end
+  ns.events.eventFrame:RegisterEvent("LOOT_SLOT_CLEARED")
+  function ns.events.LOOT_SLOT_CLEARED(...)
+    ns.reserves.rolls.LOOT_SLOT_CLEARED(...)
+  end
+  -- registered only while a roll counts, see ns.reserves.rolls.StartRoll
+  function ns.events.CHAT_MSG_SYSTEM(...)
+    ns.reserves.rolls.CHAT_MSG_SYSTEM(...)
+  end
+end

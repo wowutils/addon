@@ -3,12 +3,7 @@
 
 ---@type string, wowutilsPrivate
 local addon_name, ns = ...
-
--- Soft reserve formats and the rules that only read them: the data.lua reserves block (F3), the award
--- log (F4), presence (F4b) and the WUL and WUR paste strings (F5), all defined in the site repo's softres
--- formats.md and pinned by the specs in spec/, plus the roll rules the host applies. Nothing here calls
--- the client while loading, so the specs run this file as is. reserves.lua and reservesRolls.lua are
--- the parts that talk to the game.
+-- no client calls while loading, the specs run this file as is
 
 local sformat, tinsert, tconcat, floor = string.format, table.insert, table.concat, math.floor
 local strsub, strfind, strchar, strbyte = string.sub, string.find, string.char, string.byte
@@ -35,7 +30,7 @@ local strsub, strfind, strchar, strbyte = string.sub, string.find, string.char, 
 ---@field for string? who the item is held for
 ---@field note string?
 
----@class wowutils_award F4, written by the host's addon and stored from guild broadcasts
+---@class wowutils_award written by the host's addon and stored from guild broadcasts
 ---@field id string lootMasterGuid:serverTime:itemId:counter
 ---@field listCode string?
 ---@field itemId number
@@ -45,17 +40,14 @@ local strsub, strfind, strchar, strbyte = string.sub, string.find, string.char, 
 ---@field roll number?
 ---@field at number
 ---@field instanceId number?
----@field heardFrom string? on awards heard from a guildmate: the sender's slug as the game client named them (R77). not in F5
+---@field heardFrom string? on awards heard from a guildmate: the sender's slug as the game client named them. never in a results string
 
 ---@class wowutils_reservesFormat
 ns.reservesFormat = {
-  dataSchemaVersion = 5, -- newest wowutils_data envelope we know, 5 = 4 plus reserves per group
   listStringVersion = 1, -- newest WUL<n>: paste string we read
-  awardKeepTime = 30*24*60*60,
-  listKeepTime = 30*24*60*60, -- pasted and shared lists, the file keeps its own lists current
   activeKeepTime = 12*60*60, -- a pick or a host broadcast stops counting after a raid night
   windowLead = 2*60*60, -- a night's list becomes the default this long before the night starts
-  windowLength = 8*60*60, -- 6 hours of raid plus 2 hours of grace, the night window from R43
+  windowLength = 8*60*60, -- 6 hours of raid plus 2 hours of grace, a raid night's window
   -- lists arrive from strangers too (pastes, raid shares), so their size is bounded. a 40 player raid
   -- with a few reserves each is a few KB of json, these leave plenty of room above that
   maxListBytes = 64*1024,
@@ -71,11 +63,10 @@ ns.reservesFormat = {
   maxHeardPerSender = 200,
   heardFutureSlack = 60*60, -- a heard award may be this far ahead of our clock, never more
   maxPresenceMembers = 120, -- a 40 player raid swapping people over a night stays well below it
-  rollChoiceGrace = 5, -- seconds a choice may arrive after the roll window closed, addon messages queue
 }
 local private = {}
 
---#region list (F3)
+--#region list
 ---text that ends up in raid chat and tooltips. "|" starts a chat escape sequence and a broken one can
 ---get a chat message rejected, so it goes, along with control characters
 ---@param value any
@@ -222,7 +213,7 @@ function ns.reservesFormat.Fingerprint(list)
 end
 --#endregion
 
---#region paste string (F5)
+--#region paste string
 ---Reads a WUL<n>: list string. A newer version is refused whole, an older addon can't know what changed.
 ---Needs C_EncodingUtil (base64 + zlib), only call it after load.
 ---@param str string?
@@ -263,28 +254,7 @@ function ns.reservesFormat.EncodeListString(list)
 end
 --#endregion
 
---#region list share (raid messages)
--- the payload is the list's json. the comms layer zlib wraps and base64 encodes every payload, and
--- AceComm splits it into chunks, so this only has to round trip a list
----@param list wowutils_reserveList
----@return string
-function ns.reservesFormat.EncodeListShare(list)
-  return ns.json.Encode(ns.reservesFormat.ToWire(list))
-end
-
----@param payload string
----@return wowutils_reserveList? list
----@return string? err
----@return string? cut see ParseList
-function ns.reservesFormat.DecodeListShare(payload)
-  if type(payload) ~= "string" or #payload > ns.reservesFormat.maxListBytes then return nil, "list too large" end
-  local raw, err = ns.json.Decode(payload)
-  if raw == nil then return nil, err end
-  return ns.reservesFormat.ParseList(raw)
-end
---#endregion
-
---#region active list (R50)
+--#region active list
 ---The list whose night window covers now. A night that already started beats one that is only in its
 ---lead time, so back to back nights hand over at the second one's start.
 ---@param lists table<string, wowutils_reserveList>
@@ -394,7 +364,7 @@ function ns.reservesFormat.GetNameReserves(list, name, groupNames)
 end
 
 ---Raid members with no reserve on the list. Hard reserves held for someone don't count, they didn't pick those.
----A first name alone on the list counts only for the one member with that first name (R79).
+---A first name alone on the list counts only for the one member with that first name.
 ---@param list wowutils_reserveList
 ---@param rosterNames string[]
 ---@return string[]
@@ -514,12 +484,12 @@ end
 --#endregion
 
 --#region stores
----Drops awards older than the keep time (F4). One without a time can't be placed in any night and goes too.
+---Drops awards older than the keep time. One without a time can't be placed in any night and goes too.
 ---@param awards table<string, wowutils_award>
 ---@param now number server time
 ---@return number removed
 function ns.reservesFormat.PruneAwards(awards, now)
-  local threshold = now - ns.reservesFormat.awardKeepTime
+  local threshold = now - ns.config.awardKeepTime
   local toDelete = {}
   for id, award in pairs(awards) do
     if type(award) ~= "table" or type(award.at) ~= "number" or award.at < threshold then
@@ -540,7 +510,7 @@ end
 ---@param now number server time
 ---@return number removed
 function ns.reservesFormat.PruneLists(lists, now)
-  local threshold = now - ns.reservesFormat.listKeepTime
+  local threshold = now - ns.config.listKeepTime
   local toDelete = {}
   for code, list in pairs(lists) do
     if type(list) ~= "table" or (list.source ~= "file" and (list.receivedAt or 0) < threshold) then
@@ -556,7 +526,7 @@ function ns.reservesFormat.PruneLists(lists, now)
 end
 
 ---Reads every group's reserves block from a wowutils_data envelope. v4 and older carry none, which
----simply reads as no lists (R48). A newer envelope may have reshaped the block, so it is skipped.
+---simply reads as no lists. A newer envelope may have reshaped the block, so it is skipped.
 ---@param data table the whole GetFullData() table
 ---@return wowutils_reserveList[]? lists nil when the envelope is newer than we know
 ---@return string[] problems one line per list that couldn't be read
@@ -564,7 +534,7 @@ function ns.reservesFormat.ReadDataReserves(data)
   local problems = {}
   if type(data) ~= "table" then return {}, problems end
   local schemaVersion = tonumber(data.schemaVersion) or 0
-  if schemaVersion > ns.reservesFormat.dataSchemaVersion then
+  if schemaVersion > ns.config.dataSchemaVersion then
     return nil, problems
   end
   local lists = {}
@@ -586,7 +556,7 @@ function ns.reservesFormat.ReadDataReserves(data)
 end
 --#endregion
 
---#region rolls (R49)
+--#region rolls
 -- the host's roll window. Only the host computes types, bonuses and order, from its own list and the
 -- server's roll line. A raider's addon message can only pick a type, and every pick is at most what a
 -- plain /roll would have counted as, so a forged message can't raise anyone.
@@ -650,7 +620,7 @@ end
 ---@class wowutils_roll
 ---@field name string
 ---@field roll number as the server rolled it
----@field high number 100, or 99 for an OS roll (R78)
+---@field high number 100, or 99 for an OS roll
 ---@field rollType "SR"|"MS"|"OS"
 ---@field bonus number SR+ from the list, only on an SR roll
 ---@field reserved boolean the roller reserved this item on the list
@@ -688,7 +658,7 @@ function ns.reservesFormat.MatchesReserver(entryName, name, groupNames)
   return count == 1
 end
 
----Whether a character reserved an item on the list, and their SR+ for it (F3 bonus). Two entries for
+---Whether a character reserved an item on the list, and their SR+ for it (the list's bonus). Two entries for
 ---one character count their best bonus.
 ---@param list wowutils_reserveList?
 ---@param itemId number
@@ -708,7 +678,7 @@ function ns.reservesFormat.ReserveBonus(list, itemId, name, groupNames)
   return reserved, bonus
 end
 
----A 1-99 roll is OS (R78), the server says so and no addon is needed. A 1-100 roll counts as SR for a
+---A 1-99 roll is OS, the server says so and no addon is needed. A 1-100 roll counts as SR for a
 ---reserver, else MS. A pick can only lower that: SR without a reserve is MS.
 ---@param reserved boolean
 ---@param choice "SR"|"MS"|"OS"|nil
@@ -767,7 +737,7 @@ end
 ---@return string? reason
 function ns.reservesFormat.SetChoice(session, list, name, choice, now, groupNames)
   if not ns.reservesFormat.rollTypeRank[choice] then return false, "not a roll type" end
-  if now > session.endsAt + ns.reservesFormat.rollChoiceGrace then return false, "outside the roll window" end
+  if now > session.endsAt + ns.config.rollChoiceGrace then return false, "outside the roll window" end
   local slug = ns.helpers.NormalizeCharacterName(name)
   if not slug then return false, "no name" end
   if session.choices[slug] then return false, "already picked" end
@@ -780,7 +750,7 @@ function ns.reservesFormat.SetChoice(session, list, name, choice, now, groupName
   return true
 end
 
----The host's flip (R49): SR to MS to OS and round. SR takes the roller's bonus when they reserved the
+---The host's flip: SR to MS to OS and round. SR takes the roller's bonus when they reserved the
 ---item, none otherwise.
 ---@param session wowutils_rollSession
 ---@param list wowutils_reserveList?
@@ -830,7 +800,7 @@ end
 
 --#endregion
 
---#region awards (F4)
+--#region awards
 local awardIdPattern = "^(Player%-%w+%-%w+):(%d+):(%d+):(%d+)$"
 local itemLinkPattern = "^|c[^|]+|Hitem:(%d+)[^|]*|h%[[^|]*%]|h|r$"
 
@@ -846,7 +816,7 @@ function ns.reservesFormat.CleanItemLink(link, itemId)
   return link
 end
 
----The next free id for an award (R34): the loot master's GUID, the server time, the item and a counter,
+---The next free id for an award: the loot master's GUID, the server time, the item and a counter,
 ---so two copies of one item handed out in the same second stay two awards.
 ---@param awards table<string, wowutils_award>
 ---@param lootMasterGuid string
@@ -861,7 +831,7 @@ function ns.reservesFormat.NewAwardId(awards, lootMasterGuid, at, itemId)
   return sformat("%s:%d:%d:%d", lootMasterGuid, at, itemId, counter)
 end
 
----Checks an award from a guild broadcast or a results string and keeps only what F4 defines.
+---Checks an award from a guild broadcast or a results string and keeps only what the format defines.
 ---@param raw any
 ---@return wowutils_award? award
 ---@return string? err
@@ -904,7 +874,7 @@ function ns.reservesFormat.ParseAward(raw)
   }
 end
 
----The award as F4 writes it, without anything else a stored copy might carry.
+---The award as the format writes it, without anything else a stored copy might carry.
 ---@param award wowutils_award
 ---@return table
 function ns.reservesFormat.AwardToWire(award)
@@ -921,7 +891,7 @@ function ns.reservesFormat.AwardToWire(award)
   }
 end
 
----Stores one of our own awards by id (R34). Our own always go in, the size cap only evicts heard ones.
+---Stores one of our own awards by id. Our own always go in, the size cap only evicts heard ones.
 ---@param awards table<string, wowutils_award>
 ---@param award wowutils_award
 ---@return boolean stored
@@ -952,7 +922,7 @@ function private.oldestHeard(awards, skip, takes)
   return oldestId, oldestAt, count
 end
 
----Stores an award a guildmate broadcast (R5, R77), once per id. heardFrom is the sender the game
+---Stores an award a guildmate broadcast, once per id. heardFrom is the sender the game
 ---client vouched for, which the bridge uploads so the server can check the loot master. Awards from
 ---outside the 30 day window or from the future are refused. Past the sender's cap, the loot master's
 ---cap or the log's cap, the oldest heard award in that cap makes room, and only for a newer award: an
@@ -968,7 +938,7 @@ end
 function ns.reservesFormat.StoreHeardAward(awards, award, heardFrom, now)
   if awards[award.id] then return false, "already stored" end
   -- every reason starts with two words of its own, the log keys its lines on them
-  if award.at < now - ns.reservesFormat.awardKeepTime then
+  if award.at < now - ns.config.awardKeepTime then
     return false, sformat("outside the 30 day window, its time %d", award.at)
   end
   if award.at > now + ns.reservesFormat.heardFutureSlack then
@@ -1007,7 +977,7 @@ function ns.reservesFormat.StoreHeardAward(awards, award, heardFrom, now)
   return true, nil, #evicted > 0 and table.concat(evicted, ", ") or nil
 end
 
----Our own awards of one list, oldest first (R77: a results string carries only the host's awards).
+---Our own awards of one list, oldest first. a results string carries only the host's own awards.
 ---Without a code: our awards made with no list active since a time.
 ---@param awards table<string, wowutils_award>
 ---@param ownGuid string our GUID, award ids start with it
@@ -1031,7 +1001,7 @@ function ns.reservesFormat.SelectAwards(awards, ownGuid, listCode, since)
 end
 --#endregion
 
---#region presence (F4b)
+--#region presence
 ---@class wowutils_presence
 ---@field members string[] "Name Surname"
 ---@field first number server time
@@ -1070,7 +1040,7 @@ end
 ---@param now number server time
 ---@return number removed
 function ns.reservesFormat.PrunePresence(presence, now)
-  local threshold = now - ns.reservesFormat.awardKeepTime
+  local threshold = now - ns.config.awardKeepTime
   local toDelete = {}
   for code, record in pairs(presence) do
     if type(record) ~= "table" or type(record.last) ~= "number" or record.last < threshold then
@@ -1086,8 +1056,8 @@ function ns.reservesFormat.PrunePresence(presence, now)
 end
 --#endregion
 
---#region results string (F5)
----The results of one list as F5 writes them.
+--#region results string
+---The results of one list as the results string writes them.
 ---@param awards wowutils_award[] already selected, see SelectAwards
 ---@param listCode string?
 ---@param presence wowutils_presence?
@@ -1113,7 +1083,7 @@ function ns.reservesFormat.EncodeResultsString(results)
   return sformat("WUR%d:%s", ns.reservesFormat.resultsStringVersion, C_EncodingUtil.EncodeBase64(compressed))
 end
 
----Reads a WUR<n>: results string. A newer version is refused whole (R3).
+---Reads a WUR<n>: results string. A newer version is refused whole.
 ---@param str string?
 ---@return {v:number, listCode:string?, awards:wowutils_award[], present:string[]?}? results
 ---@return string? err
@@ -1155,8 +1125,10 @@ function ns.reservesFormat.DecodeResultsString(str)
 end
 --#endregion
 
---#region version check (R49)
-ns.reservesFormat.protocolVersion = 1 -- bumped when the raid messages change shape, 1.0.11 never answers at all
+--#region version check
+-- bumped when the raid messages change shape, 1.0.11 never answers at all. kept apart from
+-- ns.config.configVersion: bumping that one prunes guild data and forces a reimport
+ns.reservesFormat.protocolVersion = 1
 
 ---@param rosterNames string[]
 ---@param replies table<string, {version:string, protocol:number}> keyed by slug
