@@ -1019,7 +1019,7 @@ function ns.reservesFormat.SelectAwards(awards, ownGuid, listCode, since)
   return selected
 end
 
----Gargul's +1s: the main spec awards each winner has on one list, heard ones included. SR, OS, free
+---+1s: the main spec awards each winner has on one list, heard ones included. SR, OS, free
 ---and taken back awards don't count, and without a list nobody has any.
 ---@param awards table<string, wowutils_award>
 ---@param listCode string?
@@ -1136,7 +1136,7 @@ end
 --#end region
 
 --#region auto assign
--- Gargul's PackMule: the master looter's rules hand items straight to someone, with no roll
+-- auto assign: the master looter's rules hand items straight to someone, with no roll
 
 ---@class wowutils_autoAssignRule
 ---@field match "quality"|"item"

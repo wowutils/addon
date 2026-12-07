@@ -186,7 +186,7 @@ function ns.reserves.rolls.EndRoll()
   private.refresh()
 end
 
----Main spec awards per winner on a list, Gargul's +1s.
+---Main spec awards per winner on a list, the +1s.
 ---@param listCode string?
 ---@return table<string, number> slug -> count
 function ns.reserves.rolls.PlusOnes(listCode)
