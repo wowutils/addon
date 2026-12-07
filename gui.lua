@@ -1812,9 +1812,13 @@ local function CreateSmallWindow(name, width, height, titleText)
   frame:SetScript("OnDragStart", frame.StartMoving)
   frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
   ApplyWindowTheme(frame)
+  -- same strata as the main window, so toplevel keeps each window whole: a click or a show raises the frame
+  -- with all its children, instead of the two windows' parts interleaving by frame level
   frame:SetFrameStrata("HIGH")
+  frame:SetToplevel(true)
   frame:SetBackdropColor(unpack(COLORS.windowSolid))
   frame:Hide()
+  frame:HookScript("OnShow", frame.Raise)
 
   frame.header = CreateWindowHeader(frame, titleText)
   return frame
@@ -2511,6 +2515,7 @@ function GUI:Create()
   frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
   ApplyWindowTheme(frame)
   frame:SetFrameStrata("HIGH")
+  frame:SetToplevel(true) -- raised whole when clicked, see CreateSmallWindow
   frame:Hide()
 
   tinsert(UISpecialFrames, "WowUtilsGUIFrame") -- close on escape
