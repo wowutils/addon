@@ -168,7 +168,7 @@ function private.closeRoll()
   if not session or session.closed then return end
   session.closed = true
   ns.events.UnregisterEvent("CHAT_MSG_SYSTEM")
-  local sorted = ns.reservesFormat.SortedRolls(session)
+  local sorted = ns.reserves.rolls.SortedRolls()
   ns.reserves.Log("roll %s closed with %d roll(s)", session.id, #sorted)
   if not next(session.awarded) then
     local top = sorted[1]
@@ -184,6 +184,23 @@ function ns.reserves.rolls.EndRoll()
   session.endsAt = GetTime()
   private.scheduleClose(session)
   private.refresh()
+end
+
+---Main spec awards per winner on a list, Gargul's +1s.
+---@param listCode string?
+---@return table<string, number> slug -> count
+function ns.reserves.rolls.PlusOnes(listCode)
+  return ns.reservesFormat.CountPlusOnes(WowUtilsDB.localData.awards, listCode)
+end
+
+---The open roll's rolls, best first, and the +1s on the active list. Main spec goes fewest +1s first
+---when the host turned that on.
+---@return (wowutils_roll|{slug:string})[] sorted
+---@return table<string, number> plusOnes slug -> count
+function ns.reserves.rolls.SortedRolls()
+  local plusOnes = ns.reserves.rolls.PlusOnes(ns.reserves.GetActiveCode())
+  if not session then return {}, plusOnes end
+  return ns.reservesFormat.SortedRolls(session, WowUtilsDB.options.plusOnes.orderMainSpec and plusOnes or nil), plusOnes
 end
 
 ---@return boolean
@@ -341,10 +358,13 @@ end
 function private.award(winner, winnerUnit, rollType, roll, itemId, itemLink, bonus)
   local awards = WowUtilsDB.localData.awards
   local at = GetServerTime()
+  local listCode = ns.reserves.GetActiveCode()
+  -- the winner's +1s before this award, the raid sees them with the result
+  local plusOnes = rollType ~= "FREE" and ns.reserves.rolls.PlusOnes(listCode)[ns.helpers.NormalizeCharacterName(winner)] or 0
   -- the same check every guildmate runs on it, so we never write what they would refuse
   local award, err = ns.reservesFormat.ParseAward({
     id = ns.reservesFormat.NewAwardId(awards, ns.me.guid, at, itemId),
-    listCode = ns.reserves.GetActiveCode(),
+    listCode = listCode,
     itemId = itemId,
     itemLink = itemLink,
     winner = winner,
@@ -362,7 +382,7 @@ function private.award(winner, winnerUnit, rollType, roll, itemId, itemLink, bon
   ns.communication.SendAward(award.id, ns.mapping.GetMsgData(ns.enums.context.reservesAward, award))
   ns.reserves.Log("awarded item %d to '%s' (%s), id %s", itemId, winner, rollType, award.id)
   local how = rollType == "FREE" and "free" or sformat("%s %d%s", rollType, roll, (bonus or 0) > 0 and sformat(" +%d", bonus) or "")
-  ns.reserves.SendChat({ sformat("%s goes to %s (%s)", itemLink, winner, how) }, ns.reserves.GroupChatType())
+  ns.reserves.SendChat({ sformat("%s goes to %s%s (%s)", itemLink, winner, plusOnes > 0 and sformat(" (+%d)", plusOnes) or "", how) }, ns.reserves.GroupChatType())
   local _, message = private.giveMasterLoot(itemId, itemLink, winner, winnerUnit)
   return award, message
 end

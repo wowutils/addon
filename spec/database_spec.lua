@@ -35,6 +35,16 @@ describe("soft reserve stores in the saved variables", function()
     assert.is_nil(localData.reserves)
     assert.is_nil(localData.awards)
     assert.is_nil(localData.presence)
+    assert.is_nil(WowUtilsDB.options.plusOnes)
+  end)
+
+  it("back-fill the host's +1 option off, and keep it once set", function()
+    loadDatabase(false)
+    assert.same({ orderMainSpec = false }, WowUtilsDB.options.plusOnes)
+    local db = WowUtilsDB
+    db.options.plusOnes.orderMainSpec = true
+    loadDatabase(false, db)
+    assert.is_true(WowUtilsDB.options.plusOnes.orderMainSpec)
   end)
 
   it("keep awards and presence where the desktop app reads them", function()

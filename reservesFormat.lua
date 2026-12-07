@@ -41,7 +41,6 @@ local strsub, strfind, strchar, strbyte = string.sub, string.find, string.char, 
 ---@field at number
 ---@field instanceId number?
 ---@field heardFrom string? on awards heard from a guildmate: the sender's slug as the game client named them. never in a results string
-
 ---@class wowutils_reservesFormat
 ns.reservesFormat = {
   listStringVersion = 1, -- newest WUL<n>: paste string we read
@@ -771,10 +770,12 @@ function ns.reservesFormat.RollTotal(roll)
   return roll.roll + (roll.bonus or 0)
 end
 
----Every roll, best first: SR before MS before OS, then the total with SR+, then the name.
+---Every roll, best first: SR before MS before OS, then the total with SR+, then the name. With +1s
+---given, main spec rolls go fewest +1s first and the roll decides a tie.
 ---@param session wowutils_rollSession
+---@param plusOnes table<string, number>? slug -> +1s, see CountPlusOnes
 ---@return (wowutils_roll|{slug:string})[]
-function ns.reservesFormat.SortedRolls(session)
+function ns.reservesFormat.SortedRolls(session, plusOnes)
   local rolls = {}
   for slug, roll in pairs(session.rolls) do
     roll.slug = slug
@@ -783,6 +784,10 @@ function ns.reservesFormat.SortedRolls(session)
   table.sort(rolls, function(a, b)
     local rankA, rankB = ns.reservesFormat.rollTypeRank[a.rollType], ns.reservesFormat.rollTypeRank[b.rollType]
     if rankA ~= rankB then return rankA < rankB end
+    if plusOnes and a.rollType == "MS" then
+      local plusA, plusB = plusOnes[a.slug] or 0, plusOnes[b.slug] or 0
+      if plusA ~= plusB then return plusA < plusB end
+    end
     local totalA, totalB = ns.reservesFormat.RollTotal(a), ns.reservesFormat.RollTotal(b)
     if totalA ~= totalB then return totalA > totalB end
     return a.slug < b.slug
@@ -997,6 +1002,23 @@ function ns.reservesFormat.SelectAwards(awards, ownGuid, listCode, since)
     return a.id < b.id
   end)
   return selected
+end
+
+---Gargul's +1s: the main spec awards each winner has on one list, heard ones included. SR, OS and free
+---awards don't count, and without a list nobody has any.
+---@param awards table<string, wowutils_award>
+---@param listCode string?
+---@return table<string, number> slug -> count
+function ns.reservesFormat.CountPlusOnes(awards, listCode)
+  local counts = {}
+  if not listCode then return counts end
+  for _, award in pairs(awards) do
+    if type(award) == "table" and award.listCode == listCode and award.rollType == "MS" then
+      local slug = ns.helpers.NormalizeCharacterName(award.winner)
+      if slug then counts[slug] = (counts[slug] or 0) + 1 end
+    end
+  end
+  return counts
 end
 --#end region
 

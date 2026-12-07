@@ -39,7 +39,10 @@ local function newAddon(opts)
     ShowRollWindow = function() ns.rollWindowShown = true end,
     ShowRaiderRoll = function() ns.raiderRollShown = true end,
   }
-  _G.WowUtilsDB = { localData = { reserves = { lists = {}, log = {} }, awards = {}, presence = {} } }
+  _G.WowUtilsDB = {
+    localData = { reserves = { lists = {}, log = {} }, awards = {}, presence = {} },
+    options = { plusOnes = { orderMainSpec = false } },
+  }
   _G.Enum.TooltipDataType = { Item = 0 }
   _G.TooltipDataProcessor = { AddTooltipPostCall = function() end }
   _G.GetNumGroupMembers = function()
@@ -207,6 +210,98 @@ describe("roll order", function()
       "Rowzy Forsen MS 98+0",
       "Ola Nordmann OS 99+0",
     }, order(ns))
+  end)
+end)
+
+describe("+1s", function()
+  local written = 0
+  ---an award from before this roll, written straight into the log
+  local function pastAward(ns, winner, rollType, listCode, heardFrom)
+    written = written + 1
+    local at = NOW - 3600 - written
+    local guid = heardFrom and "Player-6000-0B0B0B0B" or "Player-6000-0A1B2C3D"
+    local award = assert(ns.reservesFormat.ParseAward({
+      id = string.format("%s:%d:18423:1", guid, at), listCode = listCode, itemId = 18423, itemLink = headLink,
+      winner = winner, rollType = rollType, roll = rollType ~= "FREE" and 50 or nil, at = at,
+    }))
+    award.heardFrom = heardFrom
+    WowUtilsDB.localData.awards[award.id] = award
+  end
+
+  local function sortedOrder(ns)
+    local out = {}
+    for _, r in ipairs((ns.reserves.rolls.SortedRolls())) do
+      table.insert(out, string.format("%s %s %d", r.name, r.rollType, r.roll))
+    end
+    return out
+  end
+
+  it("counts main spec awards on the list only, heard ones too", function()
+    local ns = hostInRaid()
+    pastAward(ns, "Rowzy Forsen", "MS", "K7Q2MX")
+    pastAward(ns, "Rowzy Forsen", "MS", "K7Q2MX")
+    pastAward(ns, "Rowzy Forsen", "SR", "K7Q2MX")
+    pastAward(ns, "Rowzy Forsen", "OS", "K7Q2MX")
+    pastAward(ns, "Rowzy Forsen", "FREE", "K7Q2MX")
+    pastAward(ns, "Rowzy Forsen", "MS", "OTHER")
+    pastAward(ns, "Ola Nordmann", "MS", nil)
+    pastAward(ns, "Bob Smith", "MS", "K7Q2MX", "rowzy-forsen")
+    assert.same({ ["rowzy-forsen"] = 2, ["bob-smith"] = 1 }, ns.reserves.rolls.PlusOnes("K7Q2MX"))
+    assert.same({ ["rowzy-forsen"] = 1 }, ns.reserves.rolls.PlusOnes("OTHER"))
+    assert.same({}, ns.reserves.rolls.PlusOnes(nil))
+  end)
+
+  it("orders main spec by fewest +1s only with the option on, SR and OS keep their order", function()
+    local ns = hostInRaid()
+    pastAward(ns, "Rowzy Forsen", "MS", "K7Q2MX")
+    pastAward(ns, "Bob Smith", "MS", "K7Q2MX")
+    ns.reserves.rolls.StartRoll(drapeLink, 20)
+    roll(ns, "Tamsin Vale rolls 40 (1-100)")
+    roll(ns, "Rowzy Forsen rolls 98 (1-100)")
+    roll(ns, "Ola Nordmann rolls 50 (1-100)")
+    roll(ns, "Bob Smith rolls 99 (1-99)")
+    roll(ns, "Me Self rolls 10 (1-99)")
+    local byRoll = { "Tamsin Vale SR 40", "Rowzy Forsen MS 98", "Ola Nordmann MS 50", "Bob Smith OS 99", "Me Self OS 10" }
+    assert.same(byRoll, sortedOrder(ns))
+    WowUtilsDB.options.plusOnes.orderMainSpec = true
+    assert.same({ "Tamsin Vale SR 40", "Ola Nordmann MS 50", "Rowzy Forsen MS 98", "Bob Smith OS 99", "Me Self OS 10" }, sortedOrder(ns))
+  end)
+
+  it("suggests the main spec roller with fewer +1s when the roll closes", function()
+    local ns = hostInRaid()
+    WowUtilsDB.options.plusOnes.orderMainSpec = true
+    pastAward(ns, "Rowzy Forsen", "MS", "K7Q2MX")
+    ns.reserves.rolls.StartRoll(headLink, 20)
+    roll(ns, "Rowzy Forsen rolls 98 (1-100)")
+    roll(ns, "Ola Nordmann rolls 50 (1-100)")
+    closeRoll(ns)
+    assert.equals("Rolls closed for " .. headLink .. ". Top: Ola Nordmann (MS 50)", ns.chat[#ns.chat].text)
+  end)
+
+  it("lets the roll decide between main spec rollers with as many +1s", function()
+    local ns = hostInRaid()
+    WowUtilsDB.options.plusOnes.orderMainSpec = true
+    pastAward(ns, "Rowzy Forsen", "MS", "K7Q2MX")
+    pastAward(ns, "Ola Nordmann", "MS", "K7Q2MX")
+    ns.reserves.rolls.StartRoll(headLink, 20)
+    roll(ns, "Rowzy Forsen rolls 30 (1-100)")
+    roll(ns, "Ola Nordmann rolls 70 (1-100)")
+    roll(ns, "Bob Smith rolls 10 (1-100)")
+    assert.same({ "Bob Smith MS 10", "Ola Nordmann MS 70", "Rowzy Forsen MS 30" }, sortedOrder(ns))
+  end)
+
+  it("puts the winner's +1s in the result line, none at zero", function()
+    local ns = hostInRaid()
+    pastAward(ns, "Rowzy Forsen", "MS", "K7Q2MX")
+    pastAward(ns, "Rowzy Forsen", "MS", "K7Q2MX")
+    ns.reserves.rolls.StartRoll(headLink, 20)
+    roll(ns, "Rowzy Forsen rolls 98 (1-100)")
+    roll(ns, "Ola Nordmann rolls 50 (1-100)")
+    closeRoll(ns)
+    ns.reserves.rolls.AwardRoll("rowzy-forsen")
+    assert.equals(headLink .. " goes to Rowzy Forsen (+2) (MS 98)", ns.chat[#ns.chat].text)
+    ns.reserves.rolls.AwardRoll("ola-nordmann")
+    assert.equals(headLink .. " goes to Ola Nordmann (MS 50)", ns.chat[#ns.chat].text)
   end)
 end)
 

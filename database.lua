@@ -442,6 +442,9 @@ if ns.IsForever then
   if not localData.presence then -- added on 1.0.12, who was in the raid per list code
     localData.presence = {}
   end
+  if not WowUtilsDB.options.plusOnes then -- added on 1.0.12, the host's roll order
+    WowUtilsDB.options.plusOnes = { orderMainSpec = false }
+  end
 end
 ---@type wowutils_ownChar|wowutils_ownChar_forever
 local charDB = WowUtilsDB.ownCharacters[ns.me.guid]
