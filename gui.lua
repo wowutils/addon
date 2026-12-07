@@ -26,6 +26,8 @@ local COLORS = {
   accent      = { 0.22, 0.70, 0.44, 1 },
   text        = { 0.93, 0.94, 0.96, 1.0 },
   muted       = { 0.60, 0.63, 0.70, 1.0 },
+  warning     = { 1.00, 0.69, 0.19, 1.0 },
+  bad         = { 1.00, 0.38, 0.38, 1.0 },
 }
 
 -- flat 1px bordered surfaces, the tiled tooltip textures look dated
@@ -1416,77 +1418,41 @@ function GUI:CreateSyncListsOptions(parent)
   return Refresh
 end
 
----@param itemId number
----@return string
-local function GetItemLinkOrId(itemId)
-  return (select(2, C_Item.GetItemInfo(itemId))) or sformat("item %d", itemId)
-end
+--#region soft reserves
+local RESERVES_HEADER_HEIGHT = 22
 
----@param name string
----@param class string?
----@return string
-local function ColorByClass(name, class)
-  local color = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
-  if color and color.colorStr then
-    return sformat("|c%s%s|r", color.colorStr, name)
-  end
-  return name
-end
-
-local VERSION_STATUS_TEXT = {
-  none = "|cffff6060no addon, or 1.0.11 and older|r",
-  old = "|cffffb030update needed|r",
-  ok = "|cff60d080ok|r",
+local VERSION_STATUS = {
+  none = { text = "no addon, or 1.0.11 and older", color = COLORS.bad },
+  old = { text = "update needed", color = COLORS.warning },
+  ok = { text = "ok", color = COLORS.accent },
 }
 
+---A window's status line, where the answers to its buttons show.
+---@param status FontString
+---@param message string?
+---@param color table? COLORS.text when nil
+local function SetStatus(status, message, color)
+  status:SetText(message or "")
+  status:SetTextColor(unpack(color or COLORS.text))
+end
+
+---@param text string
+---@param color table
 ---@return string
-local function BuildReservesText()
-  local lines = {}
-  local list = ns.reserves.GetActiveList()
-  local code = ns.reserves.GetActiveCode()
-  if not list then
-    if code then
-      tinsert(lines, sformat("Waiting for list %s from the raid leader.", code))
-    else
-      tinsert(lines, "No active reserve list. Pick one above or paste a WUL1: string from the site.")
-    end
-  else
-    tinsert(lines, sformat("%s  %s", list.code, list.raidSlug or ""))
-    local details = {}
-    if list.startsAt then tinsert(details, date("Starts %a %d %b %H:%M", list.startsAt)) end
-    if list.perCharacter then tinsert(details, sformat("%d per character", list.perCharacter)) end
-    if list.source == "share" then tinsert(details, "shared by the raid leader") end
-    if list.source == "paste" then tinsert(details, "pasted") end
-    if #details > 0 then tinsert(lines, table.concat(details, ", ")) end
-    tinsert(lines, "")
-    tinsert(lines, sformat("Reserves (%d)", #list.entries))
-    for _, entry in ipairs(list.entries) do
-      local items = {}
-      for _, item in ipairs(entry.items) do
-        tinsert(items, GetItemLinkOrId(item.itemId) .. (item.bonus > 0 and sformat(" +%d", item.bonus) or ""))
-      end
-      tinsert(lines, pad(sformat("%s  %s", ColorByClass(entry.name, entry.class), #items > 0 and table.concat(items, ", ") or "nothing yet")))
-    end
-    if #list.hard > 0 then
-      tinsert(lines, "")
-      tinsert(lines, sformat("Hard reserves (%d)", #list.hard))
-      for _, h in ipairs(list.hard) do
-        local text = GetItemLinkOrId(h.itemId)
-        if h["for"] then text = sformat("%s for %s", text, h["for"]) end
-        if h.note then text = sformat("%s: %s", text, h.note) end
-        tinsert(lines, pad(text))
-      end
-    end
-  end
-  local check = ns.reserves.lastVersionCheck
-  if check then
-    tinsert(lines, "")
-    tinsert(lines, sformat("Addon check %s", ns.helpers.GetFormatedLastUpdateTime(check.at)))
-    for _, row in ipairs(check.rows) do
-      tinsert(lines, pad(sformat("%s  %s%s", row.name, VERSION_STATUS_TEXT[row.status] or row.status, row.version and sformat(" (%s)", row.version) or "")))
-    end
-  end
-  return table.concat(lines, "\n")
+local function ColorText(text, color)
+  return CreateColor(unpack(color)):WrapTextInColorCode(text)
+end
+
+---The reserve list's details for its section header.
+---@param list wowutils_reserveList
+---@return string
+local function GetListDetails(list)
+  local details = {}
+  if list.startsAt then tinsert(details, date("Starts %a %d %b %H:%M", list.startsAt)) end
+  if list.perCharacter then tinsert(details, sformat("%d per character", list.perCharacter)) end
+  if list.source == "share" then tinsert(details, "shared by the raid leader") end
+  if list.source == "paste" then tinsert(details, "pasted") end
+  return table.concat(details, ", ")
 end
 
 ---Soft reserves: the active list with its reservers, a picker, the WUL1: paste box and the addon check.
@@ -1517,18 +1483,20 @@ function GUI:CreateReservesPanel(parent)
   end, 300)
   picker:SetPoint("LEFT", activeLabel, "RIGHT", 10, 0)
 
+  local status -- the panel's status line, made with the paste box below
+
   local checkButton = CreateButton(parent, "Check addons", 100, 22)
   checkButton:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -12, -9)
   checkButton:SetScript("OnClick", function()
-    local _, message = ns.reserves.StartVersionCheck(ns.print)
-    ns.print(message)
+    local ok, message = ns.reserves.StartVersionCheck(function(summary) SetStatus(status, summary) end)
+    SetStatus(status, message, not ok and COLORS.warning or nil)
   end)
 
   local shareButton = CreateButton(parent, "Share with raid", 110, 22)
   shareButton:SetPoint("RIGHT", checkButton, "LEFT", -6, 0)
   shareButton:SetScript("OnClick", function()
-    local _, message = ns.reserves.ShareActive()
-    ns.print(message)
+    local ok, message = ns.reserves.ShareActive()
+    SetStatus(status, message, ok and COLORS.accent or COLORS.warning)
   end)
 
   -- the WUR1: string for the active list, to paste on the site when no bridge carries the awards
@@ -1559,16 +1527,15 @@ function GUI:CreateReservesPanel(parent)
   local importButton = CreateButton(parent, "Import", 70, 22)
   importButton:SetPoint("LEFT", paste, "RIGHT", 6, 0)
 
-  local status = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  status = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   status:SetPoint("LEFT", importButton, "RIGHT", 10, 0)
   status:SetPoint("RIGHT", parent, "RIGHT", -12, 0)
   status:SetJustifyH("LEFT")
-  status:SetTextColor(unpack(COLORS.muted))
+  status:SetWordWrap(false)
 
   local function Import()
     local ok, message = ns.reserves.ImportString(paste:GetText())
-    status:SetText(message)
-    status:SetTextColor(unpack(ok and COLORS.accent or COLORS.text))
+    SetStatus(status, message, ok and COLORS.accent or COLORS.warning)
     if ok then
       paste:SetText("")
       paste:ClearFocus()
@@ -1583,60 +1550,220 @@ function GUI:CreateReservesPanel(parent)
   body:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -8, 8)
   ApplyPanelTheme(body)
 
-  local scroll, content = CreateListPanel(body, 10, 8)
-  local text = CreateLinkText(content, true, GameFontHighlightSmall)
-  text:SetPoint("TOPLEFT", content, "TOPLEFT", 0, 0)
-  text:SetPoint("TOPRIGHT", content, "TOPRIGHT", 0, 0)
+  local _, content = CreateListPanel(body, 2, 4)
 
-  local function Refresh()
-    local isHost = ns.reserves.IsHost()
-    shareButton:SetShown(isHost and IsInGroup())
-    if picker.GenerateMenu then
-      picker:GenerateMenu() -- picks up lists added since the menu was built
-    end
-    local bodyText = BuildReservesText()
-    text:SetLockedText(bodyText)
-    local lineCount = 1 + select(2, bodyText:gsub("\n", "\n"))
-    local height = math.max(200, lineCount * 14 + 20)
-    content:SetHeight(height)
-    text:SetHeight(height)
-    scroll:UpdateScrollChildRect()
-  end
+  local empty = body:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  empty:SetPoint("TOPLEFT", body, "TOPLEFT", 12, -10)
+  empty:SetPoint("RIGHT", body, "RIGHT", -12, 0)
+  empty:SetJustifyH("LEFT")
+  empty:SetTextColor(unpack(COLORS.muted))
 
-  -- uncached items show as "item 17078" until the client has them, redraw once one of ours comes in.
-  -- only while the tab is shown, and once per burst: a list asks for many items at the same time
-  local itemWatcher = CreateFrame("Frame", nil, parent)
-  local refreshQueued = false
-  local function IsShownItem(itemId)
-    local list = ns.reserves.GetActiveList()
-    if not (list and itemId) then return false end
-    for _, entry in ipairs(list.entries) do
-      for _, item in ipairs(entry.items) do
-        if item.itemId == itemId then return true end
-      end
-    end
-    for _, h in ipairs(list.hard) do
-      if h.itemId == itemId then return true end
-    end
-    return false
-  end
-  itemWatcher:SetScript("OnEvent", function(_, _, itemId, success)
-    -- nil counts as success, the Forever client may not pass the argument at all
-    if success == false or refreshQueued or not IsShownItem(itemId) then return end
+  local Refresh
+  local rows, headers = {}, {}
+
+  -- names of uncached items come in later, one refresh for a whole batch of them
+  local pendingItems, refreshQueued = {}, false
+  local function QueueRefresh()
+    if refreshQueued then return end
     refreshQueued = true
-    C_Timer.After(0.3, function()
+    C_Timer.After(0.2, function()
       refreshQueued = false
       if parent:IsVisible() then Refresh() end
     end)
-  end)
-  parent:HookScript("OnShow", function()
-    if not pcall(itemWatcher.RegisterEvent, itemWatcher, "GET_ITEM_INFO_RECEIVED") then
-      ns.reserves.LogOnce("noItemInfoEvent", "GET_ITEM_INFO_RECEIVED doesn't exist, item names fill in on Refresh")
+  end
+
+  ---@param itemId number
+  ---@return string
+  local function GetItemText(itemId)
+    local link = select(2, C_Item.GetItemInfo(itemId))
+    if link then return link end
+    if not pendingItems[itemId] and C_Item.DoesItemExistByID(itemId) then
+      pendingItems[itemId] = true
+      Item:CreateFromItemID(itemId):ContinueOnItemLoad(function()
+        pendingItems[itemId] = nil
+        QueueRefresh()
+      end)
     end
-  end)
-  parent:HookScript("OnHide", function()
-    itemWatcher:UnregisterAllEvents()
-  end)
+    return sformat("item %d", itemId)
+  end
+
+  local function GetHeader(index)
+    local header = headers[index]
+    if not header then
+      header = CreateFrame("Frame", nil, content)
+      header:SetHeight(RESERVES_HEADER_HEIGHT)
+      header:SetPoint("LEFT", content, "LEFT", 4, 0)
+      header:SetPoint("RIGHT", content, "RIGHT", -4, 0)
+
+      header.label = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+      header.label:SetPoint("BOTTOMLEFT", header, "BOTTOMLEFT", 4, 4)
+      header.label:SetTextColor(unpack(COLORS.text))
+
+      header.info = header:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      header.info:SetPoint("BOTTOMRIGHT", header, "BOTTOMRIGHT", -4, 4)
+      header.info:SetPoint("LEFT", header.label, "RIGHT", 10, 0)
+      header.info:SetJustifyH("RIGHT")
+      header.info:SetWordWrap(false)
+      header.info:SetTextColor(unpack(COLORS.muted))
+
+      header.line = header:CreateTexture(nil, "ARTWORK")
+      header.line:SetColorTexture(unpack(COLORS.accent))
+      header.line:SetPoint("BOTTOMLEFT", header, "BOTTOMLEFT", 0, 0)
+      header.line:SetPoint("BOTTOMRIGHT", header, "BOTTOMRIGHT", 0, 0)
+      header.line:SetHeight(1)
+      headers[index] = header
+    end
+    return header
+  end
+
+  local function GetRow(index)
+    local row = rows[index]
+    if not row then
+      row = CreateFrame("Frame", nil, content, "BackdropTemplate")
+      row:SetHeight(ROW_HEIGHT)
+      row:SetPoint("LEFT", content, "LEFT", 4, 0)
+      row:SetPoint("RIGHT", content, "RIGHT", -4, 0)
+      ApplyFlatTheme(row, COLORS.row, COLORS.border)
+      row:EnableMouse(true)
+
+      row.accent = row:CreateTexture(nil, "ARTWORK")
+      row.accent:SetPoint("TOPLEFT", row, "TOPLEFT", 1, -1)
+      row.accent:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 1, 1)
+      row.accent:SetWidth(3)
+
+      row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      row.name:SetPoint("LEFT", row, "LEFT", 12, 0)
+      row.name:SetJustifyH("LEFT")
+      row.name:SetWordWrap(false)
+
+      row.info = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      row.info:SetPoint("RIGHT", row, "RIGHT", -10, 0)
+      row.info:SetPoint("LEFT", row.name, "RIGHT", 10, 0)
+      row.info:SetJustifyH("RIGHT")
+      row.info:SetWordWrap(false)
+      row.info:SetTextColor(unpack(COLORS.muted))
+
+      -- one item shows its own tooltip, several are listed under the reserver's name
+      row:SetScript("OnEnter", function(self)
+        self:SetBackdropColor(unpack(COLORS.rowHover))
+        local itemIds = self.itemIds
+        if not itemIds or #itemIds == 0 then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        if #itemIds == 1 then
+          GameTooltip:SetHyperlink(sformat("item:%d", itemIds[1]))
+        else
+          GameTooltip:AddLine(self.name:GetText())
+          for _, itemId in ipairs(itemIds) do
+            GameTooltip:AddLine(GetItemText(itemId))
+          end
+        end
+        GameTooltip:Show()
+      end)
+      row:SetScript("OnLeave", function(self)
+        self:SetBackdropColor(unpack(self.baseColor or COLORS.row))
+        GameTooltip_Hide()
+      end)
+      rows[index] = row
+    end
+    return row
+  end
+
+  ---@param entry wowutils_reserveEntry
+  ---@return string
+  local function GetReservedText(entry)
+    local items = {}
+    for _, item in ipairs(entry.items) do
+      tinsert(items, GetItemText(item.itemId) .. (item.bonus > 0 and sformat(" +%d", item.bonus) or ""))
+    end
+    return #items > 0 and table.concat(items, ", ") or "nothing yet"
+  end
+
+  ---@param h wowutils_reserveHard
+  ---@return string
+  local function GetHardText(h)
+    local parts = {}
+    if h["for"] then tinsert(parts, sformat("for %s", h["for"])) end
+    if h.note then tinsert(parts, h.note) end
+    return table.concat(parts, ": ")
+  end
+
+  ---the list's sections, each a header over one row per reserver, hard reserve or group member
+  ---@return {title:string, info:string?, rows:{name:string, info:string, class:string?, itemIds:number[]?}[]}[]
+  local function GetSections()
+    local sections = {}
+    local list = ns.reserves.GetActiveList()
+    if list then
+      local reservers = {}
+      for _, entry in ipairs(list.entries) do
+        local itemIds = {}
+        for _, item in ipairs(entry.items) do tinsert(itemIds, item.itemId) end
+        tinsert(reservers, { name = entry.name, info = GetReservedText(entry), class = entry.class, itemIds = itemIds })
+      end
+      tinsert(sections, { title = sformat("Reserves (%d)", #list.entries), info = GetListDetails(list), rows = reservers })
+
+      if #list.hard > 0 then
+        local hard = {}
+        for _, h in ipairs(list.hard) do
+          tinsert(hard, { name = GetItemText(h.itemId), info = GetHardText(h), itemIds = { h.itemId } })
+        end
+        tinsert(sections, { title = sformat("Hard reserves (%d)", #list.hard), rows = hard })
+      end
+    end
+
+    local check = ns.reserves.lastVersionCheck
+    if check then
+      local members = {}
+      for _, member in ipairs(check.rows) do
+        local versionStatus = VERSION_STATUS[member.status]
+        local statusText = versionStatus and ColorText(versionStatus.text, versionStatus.color) or member.status
+        tinsert(members, { name = member.name, info = member.version and sformat("%s (%s)", statusText, member.version) or statusText })
+      end
+      tinsert(sections, { title = "Addon check", info = ns.helpers.GetFormatedLastUpdateTime(check.at), rows = members })
+    end
+    return sections
+  end
+
+  Refresh = function()
+    shareButton:SetShown(ns.reserves.IsHost() and IsInGroup())
+    if picker.GenerateMenu then
+      picker:GenerateMenu() -- picks up lists added since the menu was built
+    end
+
+    for _, row in ipairs(rows) do row:Hide() end
+    for _, header in ipairs(headers) do header:Hide() end
+
+    local code = ns.reserves.GetActiveCode()
+    local hasList = ns.reserves.GetActiveList() ~= nil
+    empty:SetText(code and sformat("Waiting for list %s from the raid leader.", code)
+      or "No active reserve list. Pick one above or paste a WUL1: string from the site.")
+    empty:SetShown(not hasList)
+
+    -- the addon check can run without a list, it then starts below the empty text
+    local y, rowIndex = hasList and -4 or -30, 0
+    for headerIndex, section in ipairs(GetSections()) do
+      local header = GetHeader(headerIndex)
+      header:SetPoint("TOP", content, "TOP", 0, y)
+      header.label:SetText(section.title)
+      header.info:SetText(section.info or "")
+      header:Show()
+      y = y - RESERVES_HEADER_HEIGHT - ROW_SPACING - 2
+
+      for i, entry in ipairs(section.rows) do
+        rowIndex = rowIndex + 1
+        local row = GetRow(rowIndex)
+        row:SetPoint("TOP", content, "TOP", 0, y)
+        row.name:SetText(entry.name)
+        row.info:SetText(entry.info)
+        row.itemIds = entry.itemIds
+        ApplyRowStyle(row, entry.class, i)
+        row:Show()
+        y = y - ROW_HEIGHT - ROW_SPACING
+      end
+      y = y - 6
+    end
+
+    content:SetHeight(math.max(1, -y + 4))
+  end
 
   return Refresh
 end
