@@ -1789,13 +1789,11 @@ function GUI:ShowReserves()
   end
 end
 
---#region roll windows (soft reserves)
-local ROLL_ROWS = 15
-local LOOT_ROWS = 6
-local ROLL_ROW_HEIGHT = 20
-local ROLL_TYPE_COLORS = { SR = "ff60d080", MS = "ffe8e8f0", OS = "ff9aa0b0" }
+local ROLL_ROW_HEIGHT = 24
+local ROLL_LOOT_VISIBLE = 4 -- loot rows shown before that list scrolls, the rolls get the rest
+local ROLL_TYPE_COLORS = { SR = COLORS.accent, MS = COLORS.text, OS = COLORS.muted }
 
----a small movable window in the shared look, title and close button in the header
+---a small movable window in the shared look, with the detail window's header
 ---@param name string global frame name
 ---@param width number
 ---@param height number
@@ -1814,23 +1812,78 @@ local function CreateSmallWindow(name, width, height, titleText)
   frame:SetBackdropColor(unpack(COLORS.windowSolid))
   frame:Hide()
 
-  local header = frame:CreateTexture(nil, "ARTWORK")
-  header:SetColorTexture(unpack(COLORS.header))
-  header:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
-  header:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -1, -1)
-  header:SetHeight(28)
-
-  local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  title:SetPoint("LEFT", header, "LEFT", 10, 0)
-  title:SetText(titleText)
-  title:SetTextColor(unpack(COLORS.text))
-
-  local closeBtn = CreateButton(frame, "X", 22, 20)
-  closeBtn:SetPoint("RIGHT", header, "RIGHT", -6, 0)
-  closeBtn:SetScript("OnClick", function() frame:Hide() end)
-
-  frame.header = header
+  frame.header = CreateWindowHeader(frame, titleText)
   return frame
+end
+
+---Runs fn a few times a second while the frame is shown, for the countdowns.
+---@param frame Frame
+---@param fn fun()
+local function TickWhileShown(frame, fn)
+  local ticker
+  frame:HookScript("OnShow", function()
+    if ticker then ticker:Cancel() end
+    ticker = C_Timer.NewTicker(0.25, fn)
+  end)
+  frame:HookScript("OnHide", function()
+    if ticker then ticker:Cancel() end
+    ticker = nil
+  end)
+end
+
+---A row of a roll window list, made the first time the list is that long and kept after.
+---@param rows table the list's pool
+---@param index number
+---@param content Frame the list panel's content
+---@param setup fun(row: table) adds the row's own parts once
+---@return table row
+local function GetRollRow(rows, index, content, setup)
+  local row = rows[index]
+  if not row then
+    row = CreateFrame("Frame", nil, content, "BackdropTemplate")
+    row:SetHeight(ROLL_ROW_HEIGHT)
+    row:SetPoint("LEFT", content, "LEFT", 2, 0)
+    row:SetPoint("RIGHT", content, "RIGHT", -2, 0)
+    ApplyFlatTheme(row, COLORS.row, COLORS.border)
+    row:EnableMouse(true)
+
+    row.accent = row:CreateTexture(nil, "ARTWORK")
+    row.accent:SetPoint("TOPLEFT", row, "TOPLEFT", 1, -1)
+    row.accent:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 1, 1)
+    row.accent:SetWidth(3)
+
+    row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.name:SetPoint("LEFT", row, "LEFT", 10, 0)
+    row.name:SetJustifyH("LEFT")
+    row.name:SetWordWrap(false)
+
+    row:SetScript("OnEnter", function(self)
+      self:SetBackdropColor(unpack(COLORS.rowHover))
+      if not self.link then return end
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      GameTooltip:SetHyperlink(self.link)
+      GameTooltip:Show()
+    end)
+    row:SetScript("OnLeave", function(self)
+      self:SetBackdropColor(unpack(self.baseColor or COLORS.row))
+      GameTooltip_Hide()
+    end)
+    setup(row)
+    rows[index] = row
+  end
+  row:SetPoint("TOP", content, "TOP", 0, -(index - 1) * (ROLL_ROW_HEIGHT + ROW_SPACING) - 2)
+  return row
+end
+
+---A bordered holder with a scrolling list inside.
+---@param parent Frame
+---@return Frame holder
+---@return Frame content
+local function CreateRollList(parent)
+  local holder = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+  ApplyPanelTheme(holder)
+  local _, content = CreateListPanel(holder, 4, 4)
+  return holder, content
 end
 
 ---an item link in a font string, with the item's tooltip on hover
@@ -1863,17 +1916,17 @@ end
 ---and a give per roller, and a free award to the target.
 function GUI:CreateRollWindow()
   if self.rollFrame then return end
-  local frame = CreateSmallWindow("WowUtilsRollWindow", 420, 120 + (LOOT_ROWS + ROLL_ROWS) * ROLL_ROW_HEIGHT, "Loot rolls")
+  local frame = CreateSmallWindow("WowUtilsRollWindow", 440, 500, "Loot rolls")
   frame:SetPoint("CENTER", UIParent, "CENTER", 260, 40)
   tinsert(UISpecialFrames, "WowUtilsRollWindow")
 
   local lootLabel = CreateOptionLabel(frame, "In the loot window")
-  lootLabel:SetPoint("TOPLEFT", frame.header, "BOTTOMLEFT", 10, -8)
+  lootLabel:SetPoint("TOPLEFT", frame.header, "BOTTOMLEFT", 10, -10)
 
   local secondsLabel = CreateOptionLabel(frame, "Seconds")
   local seconds = CreateFrame("EditBox", nil, frame, "BackdropTemplate")
   seconds:SetSize(36, 18)
-  seconds:SetPoint("TOPRIGHT", frame.header, "BOTTOMRIGHT", -10, -5)
+  seconds:SetPoint("TOPRIGHT", frame.header, "BOTTOMRIGHT", -10, -6)
   seconds:SetAutoFocus(false)
   seconds:SetNumeric(true)
   seconds:SetMaxLetters(3)
@@ -1885,52 +1938,62 @@ function GUI:CreateRollWindow()
   ApplyFlatTheme(seconds, COLORS.button)
   secondsLabel:SetPoint("RIGHT", seconds, "LEFT", -6, 0)
 
-  local lootRows = {}
-  for i = 1, LOOT_ROWS do
-    local row = CreateFrame("Frame", nil, frame)
-    row:SetSize(400, ROLL_ROW_HEIGHT)
-    row:SetPoint("TOPLEFT", lootLabel, "BOTTOMLEFT", 0, -4 - (i - 1) * ROLL_ROW_HEIGHT)
-    row.item = CreateItemLine(row, 320)
-    row.item:SetPoint("LEFT", row, "LEFT", 0, 0)
-    row.roll = CreateButton(row, "Roll", 56, 18)
-    row.roll:SetPoint("RIGHT", row, "RIGHT", -10, 0)
-    row.roll:SetScript("OnClick", function()
-      local ok, message = ns.reserves.rolls.StartRoll(row.item.link, seconds:GetNumber())
-      if not ok then ns.print(message) end
-    end)
-    lootRows[i] = row
-  end
+  local status = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  status:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 10, 38)
+  status:SetPoint("RIGHT", frame, "RIGHT", -10, 0)
+  status:SetHeight(26)
+  status:SetJustifyH("LEFT")
+  status:SetJustifyV("BOTTOM")
+
+  local lootHolder, lootContent = CreateRollList(frame)
+  lootHolder:SetPoint("TOPLEFT", frame.header, "BOTTOMLEFT", 7, -32)
+  lootHolder:SetPoint("TOPRIGHT", frame.header, "BOTTOMRIGHT", -7, -32)
+  lootHolder:SetHeight(ROLL_LOOT_VISIBLE * (ROLL_ROW_HEIGHT + ROW_SPACING) + 10)
 
   local rollHeader = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  rollHeader:SetPoint("TOPLEFT", lootLabel, "BOTTOMLEFT", 0, -12 - LOOT_ROWS * ROLL_ROW_HEIGHT)
+  rollHeader:SetPoint("TOPLEFT", lootHolder, "BOTTOMLEFT", 3, -10)
   rollHeader:SetPoint("RIGHT", frame, "RIGHT", -10, 0)
   rollHeader:SetJustifyH("LEFT")
+  rollHeader:SetWordWrap(false)
   rollHeader:SetTextColor(unpack(COLORS.text))
 
-  local rollRows = {}
-  for i = 1, ROLL_ROWS do
-    local row = CreateFrame("Frame", nil, frame)
-    row:SetSize(400, ROLL_ROW_HEIGHT)
-    row:SetPoint("TOPLEFT", rollHeader, "BOTTOMLEFT", 0, -4 - (i - 1) * ROLL_ROW_HEIGHT)
-    row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    row.name:SetPoint("LEFT", row, "LEFT", 0, 0)
+  local rollHolder, rollContent = CreateRollList(frame)
+  rollHolder:SetPoint("TOPLEFT", lootHolder, "BOTTOMLEFT", 0, -30)
+  rollHolder:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -8, 68)
+
+  local function SetupLootRow(row)
+    row.name:SetPoint("RIGHT", row, "RIGHT", -72, 0)
+    row.roll = CreateButton(row, "Roll", 56, 18)
+    row.roll:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+    row.roll:SetScript("OnClick", function()
+      local ok, message = ns.reserves.rolls.StartRoll(row.link, seconds:GetNumber())
+      SetStatus(status, message, not ok and COLORS.warning or nil)
+    end)
+  end
+
+  local function SetupRollRow(row)
     row.name:SetWidth(170)
-    row.name:SetJustifyH("LEFT")
     row.roll = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     row.roll:SetPoint("LEFT", row.name, "RIGHT", 6, 0)
-    row.roll:SetWidth(90)
+    row.roll:SetWidth(80)
     row.roll:SetJustifyH("LEFT")
     row.give = CreateButton(row, "Give", 50, 18)
-    row.give:SetPoint("RIGHT", row, "RIGHT", -10, 0)
+    row.give:SetPoint("RIGHT", row, "RIGHT", -6, 0)
     row.give:SetScript("OnClick", function()
-      local _, message = ns.reserves.rolls.AwardRoll(row.slug)
-      if message then ns.print(message) end
+      local award, message = ns.reserves.rolls.AwardRoll(row.slug)
+      if award then
+        -- a message with an award means the host still hands the item over
+        SetStatus(status, message or sformat("%s goes to %s.", award.itemLink, award.winner), message and COLORS.warning or COLORS.accent)
+      else
+        SetStatus(status, message, COLORS.warning)
+      end
     end)
     row.flip = CreateButton(row, "Flip", 50, 18)
     row.flip:SetPoint("RIGHT", row.give, "LEFT", -4, 0)
     row.flip:SetScript("OnClick", function() ns.reserves.rolls.FlipRoll(row.slug) end)
-    rollRows[i] = row
   end
+
+  local lootRows, rollRows = {}, {}
 
   local endButton = CreateButton(frame, "End roll", 80, 22)
   endButton:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 10, 10)
@@ -1938,53 +2001,65 @@ function GUI:CreateRollWindow()
 
   local freeButton = CreateButton(frame, "Give free to target", 130, 22)
   freeButton:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -10, 10)
-  freeButton:SetScript("OnClick", function() ns.reserves.rolls.FreeCommand("") end)
+  freeButton:SetScript("OnClick", function()
+    local target = ns.helpers.Forever_GetFullName("target")
+    local ok, message = ns.reserves.rolls.AwardFree(target)
+    if ok then
+      SetStatus(status, message or sformat("Given to %s.", target), message and COLORS.warning or COLORS.accent)
+    else
+      SetStatus(status, message, COLORS.warning)
+    end
+  end)
 
   local function Refresh()
     local rolls = ns.reserves.rolls
     local loot = rolls.GetLootItems()
-    for i, row in ipairs(lootRows) do
-      local item = loot[i]
-      row.item:SetLink(item and item.itemLink)
-      row:SetShown(item ~= nil)
+    for _, row in ipairs(lootRows) do row:Hide() end
+    for i, item in ipairs(loot) do
+      local row = GetRollRow(lootRows, i, lootContent, SetupLootRow)
+      row.link = item.itemLink
+      row.name:SetText(item.itemLink)
+      ApplyRowStyle(row, nil, i)
+      row:Show()
     end
+    lootContent:SetHeight(math.max(1, #loot * (ROLL_ROW_HEIGHT + ROW_SPACING) + 4))
     lootLabel:SetText(#loot > 0 and "In the loot window" or "Open the loot, or /wu sr roll [item]")
 
     local session = rolls.GetSession()
     local sorted = session and ns.reservesFormat.SortedRolls(session) or {}
     local open = session and GetTime() <= session.endsAt
-    local canGive = ns.reserves.rolls.CanGive()
+    local canGive = rolls.CanGive()
     if session then
       local state = open and sformat("%ds left", math.ceil(session.endsAt - GetTime())) or canGive and "closed" or "closing"
-      rollHeader:SetText(sformat("%s  %s", session.itemLink, state))
+      rollHeader:SetText(sformat("%s  %s, %d roll%s", session.itemLink, state, #sorted, #sorted == 1 and "" or "s"))
     else
       rollHeader:SetText("No roll yet")
     end
-    for i, row in ipairs(rollRows) do
-      local roll = sorted[i]
-      row:SetShown(roll ~= nil)
-      if roll then
-        row.slug = roll.slug
-        local given = session.awarded[roll.slug]
-        row.name:SetText(given and sformat("%s (given)", roll.name) or roll.name)
-        row.roll:SetText(sformat("|c%s%s|r", ROLL_TYPE_COLORS[roll.rollType] or "ffffffff", ns.reservesFormat.RollText(roll)))
-        -- the order is final only once the roll closed, picks in flight get their grace first
-        row.give:SetEnabled(canGive and not given)
-      end
+    for _, row in ipairs(rollRows) do row:Hide() end
+    for i, roll in ipairs(sorted) do
+      local row = GetRollRow(rollRows, i, rollContent, SetupRollRow)
+      row.slug = roll.slug
+      local given = session.awarded[roll.slug]
+      row.name:SetText(given and sformat("%s (given)", roll.name) or roll.name)
+      local typeColor = ROLL_TYPE_COLORS[roll.rollType] or COLORS.text
+      row.roll:SetText(ns.reservesFormat.RollText(roll))
+      row.roll:SetTextColor(unpack(typeColor))
+      ApplyRowStyle(row, nil, i)
+      row.accent:SetColorTexture(unpack(typeColor))
+      -- the order is final only once the roll closed, picks in flight get their grace first
+      row.give:SetEnabled(canGive and not given)
+      row:Show()
     end
+    rollContent:SetHeight(math.max(1, #sorted * (ROLL_ROW_HEIGHT + ROW_SPACING) + 4))
     endButton:SetEnabled(open and true or false)
   end
 
-  -- the countdown, a few times a second while a roll is open
-  local elapsed = 0
-  frame:SetScript("OnUpdate", function(_, delta)
-    elapsed = elapsed + delta
-    if elapsed < 0.25 then return end
-    elapsed = 0
+  -- the countdown runs until the roll has closed
+  TickWhileShown(frame, function()
     local session = ns.reserves.rolls.GetSession()
     if session and GetTime() <= session.endsAt + ns.config.rollChoiceGrace + 1 then Refresh() end
   end)
-  frame:SetScript("OnShow", Refresh)
+  frame:HookScript("OnShow", Refresh)
 
   self.rollFrame = frame
   self.rollRefresh = Refresh
@@ -2000,11 +2075,19 @@ end
 ---doing the same server roll /roll does.
 function GUI:CreateRaiderRollWindow()
   if self.raiderRollFrame then return end
-  local frame = CreateSmallWindow("WowUtilsRaiderRollWindow", 320, 96, "Roll")
+  local frame = CreateSmallWindow("WowUtilsRaiderRollWindow", 320, 122, "Roll")
   frame:SetPoint("CENTER", UIParent, "CENTER", 0, 160)
 
   local item = CreateItemLine(frame, 300)
   item:SetPoint("TOPLEFT", frame.header, "BOTTOMLEFT", 10, -6)
+
+  -- the answer to a button, the countdown keeps its own spot
+  local notice = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  notice:SetPoint("TOPLEFT", item, "BOTTOMLEFT", 0, -4)
+  notice:SetPoint("RIGHT", frame, "RIGHT", -10, 0)
+  notice:SetJustifyH("LEFT")
+  notice:SetWordWrap(false)
+  local noticeFor -- the roll the notice is about, a new roll clears it
 
   local status = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   status:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -10, 14)
@@ -2020,8 +2103,10 @@ function GUI:CreateRaiderRollWindow()
       button:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 10, 10)
     end
     button:SetScript("OnClick", function()
-      local _, message = ns.reserves.rolls.Pick(choice)
-      if message then ns.print(message) end
+      local ok, message = ns.reserves.rolls.Pick(choice)
+      local offered = ns.reserves.rolls.GetOffered()
+      noticeFor = offered and offered.id
+      SetStatus(notice, message, not ok and COLORS.warning or nil)
       GUI.raiderRollRefresh()
     end)
     buttons[choice] = button
@@ -2035,6 +2120,10 @@ function GUI:CreateRaiderRollWindow()
       return
     end
     item:SetLink(offered.itemLink)
+    if noticeFor ~= offered.id then
+      noticeFor = offered.id
+      SetStatus(notice, nil)
+    end
     local left = offered.endsAt - GetTime()
     local open = left >= 0 and not offered.picked
     -- SR only for a reserve on this item, the host would count it as MS anyway
@@ -2058,13 +2147,7 @@ function GUI:CreateRaiderRollWindow()
     if left < -5 then frame:Hide() end
   end
 
-  local elapsed = 0
-  frame:SetScript("OnUpdate", function(_, delta)
-    elapsed = elapsed + delta
-    if elapsed < 0.25 then return end
-    elapsed = 0
-    Refresh()
-  end)
+  TickWhileShown(frame, Refresh)
 
   self.raiderRollFrame = frame
   self.raiderRollRefresh = Refresh
