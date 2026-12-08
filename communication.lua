@@ -35,7 +35,7 @@ ns.communication = {
 local charDB = ns.database.GetCurrentCharDB()
 local allCharsDB = ns.database.GetAllCharsDB()
 -- soft reserve traffic is about the group we're in, not the guild, so it is the only thing sent and
--- accepted on group channels. 1.0.11 and older return on anything but GUILD at the top of this handler,
+-- accepted on group channels. 1.0.12 and older return on anything but GUILD at the top of this handler,
 -- so they drop these silently. same header as every other message, the payload carries its own format
 local groupMessageTypes = {
   [ns.enums.addonMessagesTypes.reservesActive] = true,
@@ -51,8 +51,8 @@ local cborMessageTypes = {
   [ns.enums.addonMessagesTypes.reservesListShare] = true,
 }
 -- an award and its undo go to the guild instead, so every guildmate's file carries them to the bridge.
--- 1.0.11 has no parser for their data types and drops them, with an error popup in debug mode. they
--- stay flagged as cbor: unflagged, 1.0.11 splits them on "@" and could hand binary fragments to its own
+-- 1.0.12 and older have no parser for their data types and drop them, with an error popup in debug mode. they
+-- stay flagged as cbor: unflagged, 1.0.12 and older split them on "@" and could hand binary fragments to its own
 -- parsers
 local awardType = ns.enums.addonMessagesTypes.reservesAward
 local undoType = ns.enums.addonMessagesTypes.reservesAwardUndo

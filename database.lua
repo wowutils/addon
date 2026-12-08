@@ -415,20 +415,20 @@ end
 -- configVersion has to move for these
 if ns.IsForever then
   local localData = WowUtilsDB.localData
-  if not localData.reserves then -- added on 1.0.12
+  if not localData.reserves then -- added on 1.0.13
     localData.reserves = {}
   end
   local reserves = localData.reserves
-  if not reserves.lists then -- added on 1.0.12
+  if not reserves.lists then -- added on 1.0.13
     reserves.lists = {}
   end
-  if not reserves.log then -- added on 1.0.12, what the reserve code detected and did, /wu sr log
+  if not reserves.log then -- added on 1.0.13, what the reserve code detected and did, /wu sr log
     reserves.log = {}
   end
-  if not reserves.pendingUndos then -- added on 1.0.12, undos heard before their award
+  if not reserves.pendingUndos then -- added on 1.0.13, undos heard before their award
     reserves.pendingUndos = {}
   end
-  -- test builds before 1.0.12 kept the log at the top of localData
+  -- test builds before 1.0.13 kept the log at the top of localData
   if localData.softresLog then
     for _, line in ipairs(localData.softresLog) do
       table.insert(reserves.log, line)
@@ -439,16 +439,16 @@ if ns.IsForever then
     localData.softresLog = nil
   end
   -- awards and presence stay top level, the desktop app reads them there
-  if not localData.awards then -- added on 1.0.12
+  if not localData.awards then -- added on 1.0.13
     localData.awards = {}
   end
-  if not localData.presence then -- added on 1.0.12, who was in the raid per list code
+  if not localData.presence then -- added on 1.0.13, who was in the raid per list code
     localData.presence = {}
   end
-  if not WowUtilsDB.options.plusOnes then -- added on 1.0.12, the host's roll order
+  if not WowUtilsDB.options.plusOnes then -- added on 1.0.13, the host's roll order
     WowUtilsDB.options.plusOnes = { orderMainSpec = false }
   end
-  if not WowUtilsDB.options.autoAssign then -- added on 1.0.12, the master looter's rules, never synced
+  if not WowUtilsDB.options.autoAssign then -- added on 1.0.13, the master looter's rules, never synced
     WowUtilsDB.options.autoAssign = { enabled = false, rules = {} }
   end
 end

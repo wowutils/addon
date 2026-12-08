@@ -1329,7 +1329,7 @@ end
 --#end region
 
 --#region version check
--- bumped when the raid messages change shape, 1.0.11 never answers at all. kept apart from
+-- bumped when the raid messages change shape, 1.0.12 and older never answer at all. kept apart from
 -- ns.config.configVersion: bumping that one prunes guild data and forces a reimport
 ns.reservesFormat.protocolVersion = 1
 

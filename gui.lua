@@ -1422,7 +1422,7 @@ end
 local RESERVES_HEADER_HEIGHT = 22
 
 local VERSION_STATUS = {
-  none = { text = "no addon, or 1.0.11 and older", color = COLORS.bad },
+  none = { text = "no addon, or 1.0.12 and older", color = COLORS.bad },
   old = { text = "update needed", color = COLORS.warning },
   ok = { text = "ok", color = COLORS.accent },
 }

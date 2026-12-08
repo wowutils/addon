@@ -461,7 +461,7 @@ do
     end
   end)
 
-  ---Asks the group who runs the addon. 1.0.11 drops group messages, so it never answers and shows as
+  ---Asks the group who runs the addon. 1.0.12 and older drop group messages, so it never answers and shows as
   ---"no addon or an old one".
   ---@param report fun(text:string)? gets the summary once the replies are in
   ---@return boolean ok
