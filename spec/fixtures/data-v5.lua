@@ -1,4 +1,4 @@
--- wowutils_data envelope v5 (formats.md F3): v4 plus an optional reserves block per group
+-- wowutils_data envelope v5, one above what the bridge writes today: the reserves block still reads
 return {
   schemaVersion = 5,
   rev = 12,

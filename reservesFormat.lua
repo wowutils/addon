@@ -526,8 +526,9 @@ function ns.reservesFormat.PruneLists(lists, now)
   return removed
 end
 
----Reads every group's reserves block from a wowutils_data envelope. v4 and older carry none, which
----simply reads as no lists. A newer envelope may have reshaped the block, so it is skipped.
+---Reads every group's reserves block from a wowutils_data envelope. The block is optional, a group
+---without one simply reads as no lists. An envelope past dataSchemaVersion may have reshaped the
+---block, so it is skipped.
 ---@param data table the whole GetFullData() table
 ---@return wowutils_reserveList[]? lists nil when the envelope is newer than we know
 ---@return string[] problems one line per list that couldn't be read
