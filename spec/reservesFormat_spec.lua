@@ -1,5 +1,7 @@
 -- reservesFormat.lua and the name helpers, against the formats the website reads and writes.
--- spec/fixtures/reserves-list.wul1.txt was written by node's zlib, the way the site will write it.
+-- spec/fixtures/reserves-list.wul1.txt and reserves-list-group.wul1.txt were written by node's zlib, the
+-- way the site writes them. the group list is one group's list of a night, with its label, faction and
+-- the hidden rule.
 
 local HOUR = 60 * 60
 local DAY = 24 * HOUR
@@ -160,6 +162,41 @@ describe("WUL paste string", function()
     local str = WowStub.readFile("spec/fixtures/reserves-list.wul1.txt")
     local wrapped = "  " .. str:sub(1, 40) .. "\n" .. str:sub(41, 90) .. "\r\n" .. str:sub(91) .. "  "
     assert.same(fixtureList(ns), (ns.reservesFormat.DecodeListString(wrapped)))
+  end)
+
+  it("reads a group's list with its label, faction and hidden rule", function()
+    local list = assert(ns.reservesFormat.DecodeListString(WowStub.readFile("spec/fixtures/reserves-list-group.wul1.txt")))
+    assert.equals("Thursday Setup 1", list.runLabel)
+    assert.equals("HORDE", list.faction)
+    assert.is_true(list.hidden)
+    assert.same(list, (ns.reservesFormat.ParseList(assert(ns.json.Decode(WowStub.readFile("spec/fixtures/reserves-list-group.json"))))))
+  end)
+
+  it("keeps the label, faction and hidden rule through a raid share and a paste", function()
+    local list = assert(ns.reservesFormat.DecodeListString(WowStub.readFile("spec/fixtures/reserves-list-group.wul1.txt")))
+    assert.same(list, (ns.reservesFormat.ParseList(ns.reservesFormat.ToWire(list))))
+    assert.same(list, (ns.reservesFormat.DecodeListString(ns.reservesFormat.EncodeListString(list))))
+  end)
+
+  it("reads a faction it doesn't know, and a hidden that isn't true, as absent", function()
+    local list = assert(ns.reservesFormat.ParseList({ code = "ABC123", faction = "horde", hidden = "yes", runLabel = "  " }))
+    assert.is_nil(list.faction)
+    assert.is_nil(list.hidden)
+    assert.is_nil(list.runLabel)
+    assert.is_nil(ns.reservesFormat.ParseList({ code = "ABC123", faction = "NEUTRAL", hidden = false }).faction)
+  end)
+
+  it("reads a list without them as before", function()
+    local list = fixtureList(ns)
+    assert.is_nil(list.runLabel)
+    assert.is_nil(list.faction)
+    assert.is_nil(list.hidden)
+    assert.same({ "code", "entries", "hard", "locksAt", "nightId", "perCharacter", "raidSlug", "startsAt" }, (function()
+      local keys = {}
+      for key in pairs(ns.reservesFormat.ToWire(list)) do table.insert(keys, key) end
+      table.sort(keys)
+      return keys
+    end)())
   end)
 
   it("refuses a newer version whole and says to update", function()

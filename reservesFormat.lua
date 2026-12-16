@@ -12,9 +12,12 @@ local strsub, strfind, strchar, strbyte = string.sub, string.find, string.char, 
 ---@field code string the list's public code, also its key in the store
 ---@field raidSlug string?
 ---@field nightId string?
+---@field runLabel string? which group of the night the list is for. absent on a whole night's list
 ---@field startsAt number? server time
 ---@field locksAt number? server time
 ---@field perCharacter number?
+---@field faction "ALLIANCE"|"HORDE"?
+---@field hidden true? only the host sees other raiders' reserves
 ---@field entries wowutils_reserveEntry[]
 ---@field hard wowutils_reserveHard[]
 ---@field source "file"|"paste"|"share"? where our copy came from, not part of the format
@@ -108,6 +111,13 @@ function private.cleanClass(value)
   return value
 end
 
+local factions = { ALLIANCE = true, HORDE = true }
+---@param value any
+---@return "ALLIANCE"|"HORDE"?
+function private.cleanFaction(value)
+  return factions[value] and value or nil
+end
+
 ---Validates one list as it arrives (data.lua, a paste or a raid share) and keeps only what the format
 ---defines. Broken entries are dropped one by one instead of failing the whole list.
 ---@param raw any
@@ -123,9 +133,12 @@ function ns.reservesFormat.ParseList(raw)
     code = code,
     raidSlug = private.cleanText(raw.raidSlug, 64),
     nightId = private.cleanText(raw.nightId, 64),
+    runLabel = private.cleanText(raw.runLabel, 48), -- a setup's name plus its run, can be long
     startsAt = private.cleanInteger(raw.startsAt),
     locksAt = private.cleanInteger(raw.locksAt),
     perCharacter = private.cleanInteger(raw.perCharacter),
+    faction = private.cleanFaction(raw.faction),
+    hidden = raw.hidden == true or nil,
     entries = {},
     hard = {},
   }
@@ -191,9 +204,12 @@ function ns.reservesFormat.ToWire(list)
     code = list.code,
     raidSlug = list.raidSlug,
     nightId = list.nightId,
+    runLabel = list.runLabel,
     startsAt = list.startsAt,
     locksAt = list.locksAt,
     perCharacter = list.perCharacter,
+    faction = list.faction,
+    hidden = list.hidden,
     entries = entries,
     hard = hard,
   }
