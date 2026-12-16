@@ -215,12 +215,23 @@ function ns.reservesFormat.ToWire(list)
   }
 end
 
----Short stamp of a list's content. The host broadcasts it with the active code, so a raider who already
----holds the same copy doesn't ask for the list again. Not a security measure, anyone can compute it.
+---The list as the host shares it with the raid. A hidden list goes without its entries: a raid message
+---reaches everyone, and only the host sees other raiders' reserves. A raider asks for their own with "!sr".
+---@param list wowutils_reserveList
+---@return table
+function ns.reservesFormat.ShareWire(list)
+  local wire = ns.reservesFormat.ToWire(list)
+  if wire.hidden then wire.entries = {} end
+  return wire
+end
+
+---Short stamp of a list's content as the raid gets it. The host broadcasts it with the active code, so a
+---raider who already holds the same copy doesn't ask for the list again. Not a security measure, anyone
+---can compute it.
 ---@param list wowutils_reserveList
 ---@return string
 function ns.reservesFormat.Fingerprint(list)
-  local str = ns.json.Encode(ns.reservesFormat.ToWire(list))
+  local str = ns.json.Encode(ns.reservesFormat.ShareWire(list))
   local a, b = 1, 0 -- adler-32 style, in plain arithmetic since bit ops are 32 bit only
   for i = 1, #str do
     a = (a + strbyte(str, i)) % 65521
@@ -715,6 +726,22 @@ end
 ---@return wowutils_rollSession
 function ns.reservesFormat.NewRollSession(id, itemId, itemLink, now, seconds)
   return { id = id, itemId = itemId, itemLink = itemLink, endsAt = now + seconds, rolls = {}, choices = {}, awarded = {} }
+end
+
+---A hidden list as a raider sees it: their own reserves only, the hard reserves as they are. Results stay
+---public, only who reserved what is the host's.
+---@param list wowutils_reserveList
+---@param name string the player
+---@param groupNames string[]? see MatchesReserver
+---@return wowutils_reserveList
+function ns.reservesFormat.OwnReservesOnly(list, name, groupNames)
+  local own = {}
+  for key, value in pairs(list) do own[key] = value end
+  own.entries = {}
+  for _, entry in ipairs(list.entries) do
+    if ns.reservesFormat.MatchesReserver(entry.name, name, groupNames) then tinsert(own.entries, entry) end
+  end
+  return own
 end
 
 ---@param entryName string

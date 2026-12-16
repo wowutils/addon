@@ -437,6 +437,62 @@ describe("version check", function()
   end)
 end)
 
+describe("hidden list", function()
+  local function useHidden(ns, by)
+    useFixture(ns, by)
+    local list = WowUtilsDB.localData.reserves.lists.K7Q2MX
+    list.hidden = true
+    table.insert(list.entries, { name = "Me Self", items = { { itemId = 17078, bonus = 0 } } })
+  end
+
+  local function tooltipLines(ns, itemId)
+    local lines = {}
+    ns.tooltipHooks[1]({
+      AddLine = function(_, text) table.insert(lines, text) end,
+      AddDoubleLine = function(_, left, right) table.insert(lines, left .. " | " .. right) end,
+    }, { id = itemId })
+    return lines
+  end
+
+  it("shows a raider only their own reserve in the tooltip, the hard reserve as it is", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
+    useHidden(ns, "Rowzy Forsen")
+    assert.same({ "Soft reserves (K7Q2MX)", "Me Self |  " }, tooltipLines(ns, 17078))
+    assert.same({ "Soft reserves (K7Q2MX)", "Hard reserve: Rowzy Forsen (Raid leader for the buff)" }, tooltipLines(ns, 18423))
+  end)
+
+  it("shows the host every reserver", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
+    useHidden(ns)
+    assert.same({ "Soft reserves (K7Q2MX)", "Tamsin Vale | +20", "Me Self |  " }, tooltipLines(ns, 17078))
+  end)
+
+  it("doesn't ask the host again once it holds the shared copy", function()
+    local host = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
+    useHidden(host)
+    local share = host.mapping.GetMsgData(host.enums.context.reservesListShare, host.reserves.GetActiveList())
+    local active = host.mapping.GetMsgData(host.enums.context.reservesActive, host.reserves.GetActiveList())
+
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
+    WowStub.receive(ns, active, "Rowzy Forsen")
+    WowStub.receive(ns, share, "Rowzy Forsen")
+    assert.same({}, ns.reserves.GetActiveList().entries)
+    ns.sent = {}
+    WowStub.time = WowStub.time + 60
+    WowStub.receive(ns, active, "Rowzy Forsen")
+    assert.same({}, ns.sent)
+  end)
+
+  it("doesn't post who is missing from a raider's copy", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
+    useHidden(ns, "Rowzy Forsen")
+    local ok, message = ns.reserves.PostMissing()
+    assert.is_false(ok)
+    assert.equals("Only the raid leader sees who reserved on this list.", message)
+    assert.same({}, ns.chat)
+  end)
+end)
+
 describe("item tooltip", function()
   it("lists reservers with their bonus and a hard reserve with its note", function()
     local ns = newAddon({ inGroup = false })

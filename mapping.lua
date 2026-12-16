@@ -1332,7 +1332,7 @@ function ns.mapping.GetMsgData(context, data, timestamp, key)
   end
   if context == ns.enums.context.reservesListShare then
     ---@cast data wowutils_reserveList
-    return sformat("%s%s", currentUsage.reservesListShare, SerializeCBOR(ns.reservesFormat.ToWire(data)))
+    return sformat("%s%s", currentUsage.reservesListShare, SerializeCBOR(ns.reservesFormat.ShareWire(data)))
   end
   if context == ns.enums.context.reservesListRequest then
     ---@cast data string list code

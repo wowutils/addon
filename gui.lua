@@ -1452,6 +1452,9 @@ local function GetListDetails(list)
   if list.perCharacter then tinsert(details, sformat("%d per character", list.perCharacter)) end
   if list.source == "share" then tinsert(details, "shared by the raid leader") end
   if list.source == "paste" then tinsert(details, "pasted") end
+  if list.hidden and not ns.reserves.IsHost() then
+    tinsert(details, "other reserves stay hidden until the raid is over")
+  end
   return table.concat(details, ", ")
 end
 
@@ -1693,7 +1696,7 @@ function GUI:CreateReservesPanel(parent)
   ---@return {title:string, info:string?, rows:{name:string, info:string, class:string?, itemIds:number[]?}[]}[]
   local function GetSections()
     local sections = {}
-    local list = ns.reserves.GetActiveList()
+    local list = ns.reserves.GetVisibleList()
     if list then
       local reservers = {}
       local plusOnes = ns.reserves.rolls.PlusOnes(list.code)

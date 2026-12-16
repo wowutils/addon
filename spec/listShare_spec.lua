@@ -108,6 +108,25 @@ describe("raid list share", function()
     assert.same(list, (ns.reservesFormat.ParseList(got.data)))
   end)
 
+  it("shares a hidden list without anyone's reserves, and its stamp matches what the raid gets", function()
+    local ns = newAddon({ inGroup = true, inRaid = true })
+    local list = bigList(ns)
+    list.hidden = true
+    list.runLabel = "Thursday Setup 1"
+    list.hard = { { itemId = 18423, ["for"] = "Raider1 Surname1" } }
+    ns.communication.SendGroupMessage(ns.enums.addonMessagesTypes.reservesListShare, function()
+      return ns.mapping.GetMsgData(ns.enums.context.reservesListShare, list)
+    end, { subKey = list.code })
+    ns.deliver("Host Leader")
+    local got = assert(ns.reservesFormat.ParseList(ns.received[1].data))
+    assert.same({}, got.entries)
+    assert.is_true(got.hidden)
+    assert.equals("Thursday Setup 1", got.runLabel)
+    assert.same(list.hard, got.hard)
+    -- the raider's copy carries the host's stamp, so the broadcast doesn't send them asking again
+    assert.equals(ns.reservesFormat.Fingerprint(list), ns.reservesFormat.Fingerprint(got))
+  end)
+
   it("reads a list share from a newer addon whose guild data versions moved on", function()
     local ns = newAddon({ inGroup = true, inRaid = true })
     local list = bigList(ns)

@@ -223,6 +223,15 @@ function ns.reserves.GetActiveList()
   return code and private.store().lists[code] or nil
 end
 
+---The active list as this player may see it. The host sees everything, on a hidden list everyone else
+---sees their own reserves only, even from a full copy someone left on their PC.
+---@return wowutils_reserveList?
+function ns.reserves.GetVisibleList()
+  local list = ns.reserves.GetActiveList()
+  if not (list and list.hidden) or ns.reserves.IsHost() then return list end
+  return ns.reservesFormat.OwnReservesOnly(list, ns.me.name, ns.reserves.RosterNames())
+end
+
 ---@return table<string, wowutils_reserveList>
 function ns.reserves.GetLists()
   return private.store().lists
@@ -647,6 +656,10 @@ function ns.reserves.PostMissing()
   if not list then
     return false, "No reserve list is active."
   end
+  -- on a hidden list only the host's copy knows who reserved
+  if list.hidden and not ns.reserves.IsHost() then
+    return false, "Only the raid leader sees who reserved on this list."
+  end
   local missing = ns.reservesFormat.FindMissing(list, ns.reserves.RosterNames())
   if #missing == 0 then
     return false, sformat("Everyone in the group has a reserve on %s.", list.code)
@@ -661,7 +674,7 @@ end
 ---@param itemId number?
 function private.addTooltipLines(tooltip, itemId)
   if not itemId then return end
-  local list = ns.reserves.GetActiveList()
+  local list = ns.reserves.GetVisibleList()
   if not list then return end
   local soft, hard = ns.reservesFormat.GetItemReserves(list, itemId)
   if #soft == 0 and #hard == 0 then return end
@@ -761,7 +774,7 @@ function ns.reserves.SlashCommand(args)
   elseif command == "test" then
     -- the "!sr" answer for a name (default: us), printed instead of whispered
     local name = rest ~= "" and rest or ns.me.name
-    ns.reserves.SendChat(ns.reservesFormat.BuildSrReply(ns.reserves.GetActiveList(), name, private.itemText, ns.reserves.RosterNames()), nil)
+    ns.reserves.SendChat(ns.reservesFormat.BuildSrReply(ns.reserves.GetVisibleList(), name, private.itemText, ns.reserves.RosterNames()), nil)
   elseif command == "log" then
     local lines = private.store().log
     ns.gui:ShowDetail("Soft reserve log", #lines > 0 and tconcat(lines, "\n") or "Nothing logged yet.")
