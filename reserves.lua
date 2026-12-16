@@ -201,7 +201,20 @@ end
 ---@return string? code
 function ns.reserves.GetActiveCode()
   local store = private.store()
-  return ns.reservesFormat.ResolveActiveCode(store.active, store.lists, GetServerTime())
+  -- alone the roster is only us, which says nothing about which group's list is ours
+  return ns.reservesFormat.ResolveActiveCode(store.active, store.lists, GetServerTime(), IsInGroup() and ns.reserves.RosterNames() or nil)
+end
+
+---Makes the default list our own pick once the night's loot starts. The default follows who is in the
+---raid, so while it forms it can move to another group's list, and one night's awards would end up
+---split over two codes. A pick the host made stays as it is.
+function ns.reserves.KeepActive()
+  local store = private.store()
+  if ns.reservesFormat.IsActiveFresh(store.active, GetServerTime()) then return end
+  local code = ns.reserves.GetActiveCode()
+  if not code then return end
+  store.active = { code = code, at = GetServerTime(), by = "self" }
+  ns.reserves.Log("kept list '%s' as the night's list", code)
 end
 
 ---@return wowutils_reserveList?

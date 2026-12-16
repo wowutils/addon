@@ -288,23 +288,44 @@ end
 
 --#region active list
 ---The list whose night window covers now. A night that already started beats one that is only in its
----lead time, so back to back nights hand over at the second one's start.
+---lead time, so back to back nights hand over at the second one's start. Lists of one night start
+---together, one per group, so a tie goes to the list with the most reservers in our raid, then the
+---lowest code.
 ---@param lists table<string, wowutils_reserveList>
 ---@param now number server time
+---@param rosterNames string[]? everyone in the raid, nil leaves the tie to the code
 ---@return string? code
-function ns.reservesFormat.SelectDefaultCode(lists, now)
+function ns.reservesFormat.SelectDefaultCode(lists, now, rosterNames)
+  local inRaid = {} -- code -> reservers in the raid, only counted for lists that tie
+  local function countInRaid(code)
+    if not rosterNames then return 0 end
+    if not inRaid[code] then
+      local count = 0
+      for _, entry in ipairs(lists[code].entries or {}) do
+        if private.inRoster(entry.name, rosterNames) then count = count + 1 end
+      end
+      inRaid[code] = count
+    end
+    return inRaid[code]
+  end
+  ---@return boolean
+  local function winsTie(code, best)
+    local mine, theirs = countInRaid(code), countInRaid(best)
+    if mine ~= theirs then return mine > theirs end
+    return code < best
+  end
   local bestStarted, bestUpcoming
   for code, list in pairs(lists) do
     local startsAt = list.startsAt
     if startsAt and now >= startsAt - ns.reservesFormat.windowLead and now <= startsAt + ns.reservesFormat.windowLength then
       if startsAt <= now then
         local best = bestStarted and lists[bestStarted]
-        if not best or startsAt > best.startsAt or (startsAt == best.startsAt and code < bestStarted) then
+        if not best or startsAt > best.startsAt or (startsAt == best.startsAt and winsTie(code, bestStarted)) then
           bestStarted = code
         end
       else
         local best = bestUpcoming and lists[bestUpcoming]
-        if not best or startsAt < best.startsAt or (startsAt == best.startsAt and code < bestUpcoming) then
+        if not best or startsAt < best.startsAt or (startsAt == best.startsAt and winsTie(code, bestUpcoming)) then
           bestUpcoming = code
         end
       end
@@ -323,12 +344,21 @@ end
 ---@param active wowutils_reserveActive?
 ---@param lists table<string, wowutils_reserveList>
 ---@param now number server time
+---@param rosterNames string[]? see SelectDefaultCode
 ---@return string? code
-function ns.reservesFormat.ResolveActiveCode(active, lists, now)
-  if active and active.code and now - (active.at or 0) <= ns.config.activeKeepTime then
+function ns.reservesFormat.ResolveActiveCode(active, lists, now, rosterNames)
+  if ns.reservesFormat.IsActiveFresh(active, now) then
     return active.code
   end
-  return ns.reservesFormat.SelectDefaultCode(lists, now)
+  return ns.reservesFormat.SelectDefaultCode(lists, now, rosterNames)
+end
+
+---Whether a pick or broadcast still counts, it stops after a raid night.
+---@param active wowutils_reserveActive?
+---@param now number server time
+---@return boolean
+function ns.reservesFormat.IsActiveFresh(active, now)
+  return active ~= nil and active.code ~= nil and now - (active.at or 0) <= ns.config.activeKeepTime
 end
 --#end region
 

@@ -251,6 +251,36 @@ describe("active list", function()
     assert.equals("B", F.SelectDefaultCode(l, T + 4 * HOUR + 60))
   end)
 
+  local function groupLists(startsAt)
+    local function entries(...)
+      local out = {}
+      for _, name in ipairs({ ... }) do table.insert(out, { name = name, items = { { itemId = 17078, bonus = 0 } } }) end
+      return out
+    end
+    return {
+      A = { code = "A", startsAt = startsAt, entries = entries("Tamsin Vale", "Ada Quill"), hard = {} },
+      B = { code = "B", startsAt = startsAt, entries = entries("Rowzy Forsen", "Bo Brand", "Cid Moor"), hard = {} },
+    }
+  end
+
+  it("gives a tie in start to the list with the most reservers in the raid", function()
+    local roster = { "Me Self", "Rowzy Forsen", "Bo Brand", "Tamsin Vale" }
+    assert.equals("B", F.SelectDefaultCode(groupLists(T), T + HOUR, roster))
+    assert.equals("B", F.SelectDefaultCode(groupLists(T + HOUR), T, roster)) -- in the lead time too
+  end)
+
+  it("leaves a tie to the code when the raid holds as many of each, or there is no roster", function()
+    assert.equals("A", F.SelectDefaultCode(groupLists(T), T + HOUR, { "Tamsin Vale", "Rowzy Forsen" }))
+    assert.equals("A", F.SelectDefaultCode(groupLists(T), T + HOUR, { "Me Self" }))
+    assert.equals("A", F.SelectDefaultCode(groupLists(T), T + HOUR, nil))
+  end)
+
+  it("still hands over to a later start, whoever is in the raid", function()
+    local l = groupLists(T)
+    l.LATER = { code = "LATER", startsAt = T + 2 * HOUR, entries = {}, hard = {} }
+    assert.equals("LATER", F.SelectDefaultCode(l, T + 3 * HOUR, { "Rowzy Forsen", "Bo Brand" }))
+  end)
+
   it("follows a fresh pick or broadcast over the default, even before the list arrives", function()
     local l = lists({ "A", T })
     assert.equals("SHARED", F.ResolveActiveCode({ code = "SHARED", at = T, by = "Rowzy Forsen" }, l, T + HOUR))

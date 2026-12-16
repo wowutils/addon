@@ -140,6 +140,7 @@ function ns.reserves.rolls.StartRoll(itemLink, seconds)
     return false, "This client's roll lines can't be read, so rolls can't be counted."
   end
   seconds = private.clampSeconds(seconds)
+  ns.reserves.KeepActive()
   rollCounter = rollCounter + 1
   local id = sformat("%d-%d", GetServerTime(), rollCounter)
   session = ns.reservesFormat.NewRollSession(id, itemId, itemLink, GetTime(), seconds)
@@ -366,6 +367,7 @@ end
 function private.writeAward(winner, rollType, roll, itemId, itemLink, autoAssigned)
   local awards = WowUtilsDB.localData.awards
   local at = GetServerTime()
+  ns.reserves.KeepActive()
   -- the same check every guildmate runs on it, so we never write what they would refuse
   local award, err = ns.reservesFormat.ParseAward({
     id = ns.reservesFormat.NewAwardId(awards, ns.me.guid, at, itemId),

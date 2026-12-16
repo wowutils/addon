@@ -198,6 +198,43 @@ describe("roll lines (RANDOM_ROLL_RESULT)", function()
   end)
 end)
 
+describe("the night's list", function()
+  local function twoGroups(ns)
+    local F, store = ns.reservesFormat, WowUtilsDB.localData.reserves
+    local startsAt = GetServerTime()
+    store.lists.A = assert(F.ParseList({ code = "A", startsAt = startsAt, entries = {
+      { name = "Tamsin Vale", items = { { itemId = 17078 } } },
+    } }))
+    store.lists.B = assert(F.ParseList({ code = "B", startsAt = startsAt, entries = {
+      { name = "Rowzy Forsen", items = { { itemId = 17078 } } },
+      { name = "Bob Smith", items = { { itemId = 17078 } } },
+    } }))
+    for _, list in pairs(store.lists) do list.source = "file" end
+  end
+
+  it("keeps the list the raid pointed to once the first roll starts", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = copy(raidUnits), leader = "raid1" })
+    twoGroups(ns)
+    assert.is_nil(WowUtilsDB.localData.reserves.active)
+    assert.equals("B", ns.reserves.GetActiveCode())
+    assert.is_true((ns.reserves.rolls.StartRoll(drapeLink)))
+    WowStub.units.raid2, WowStub.units.raid4 = nil, nil -- B's raiders leave, A's would now win the default
+    assert.equals("B", ns.reserves.GetActiveCode())
+    assert.equals("self", WowUtilsDB.localData.reserves.active.by)
+  end)
+
+  it("keeps the host's own pick when a roll starts", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = copy(raidUnits), leader = "raid1" })
+    twoGroups(ns)
+    ns.reserves.SetActive("A")
+    local pickedAt = WowUtilsDB.localData.reserves.active.at
+    WowStub.time = WowStub.time + 60
+    ns.reserves.rolls.StartRoll(drapeLink)
+    assert.equals("A", ns.reserves.GetActiveCode())
+    assert.equals(pickedAt, WowUtilsDB.localData.reserves.active.at)
+  end)
+end)
+
 describe("roll order", function()
   it("puts SR first with its bonus, then MS, then OS", function()
     local ns = hostInRaid()
