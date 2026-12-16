@@ -81,7 +81,7 @@ function private.cleanText(value, maxLen)
   local text = value:gsub("[%c|]", ""):gsub("^%s+", ""):gsub("%s+$", "")
   if #text > maxLen then
     -- don't leave half a multi byte character at the end
-    text = text:sub(1, maxLen):gsub("[\192-\255][\128-\191]*$", "")
+    text = text:sub(1, maxLen):gsub("[\192-\255][\128-\191]*$", ""):gsub("%s+$", "")
   end
   if text == "" then return nil end
   return text

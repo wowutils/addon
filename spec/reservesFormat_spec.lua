@@ -319,6 +319,10 @@ describe("list picker", function()
     assert.equals("Thursday Progres · R4N2GB", ns.reservesFormat.ListTitle(list))
     list.runLabel = "Donnerstag GrupÜber" -- "Ü" is two bytes, the 16th and 17th
     assert.equals("Donnerstag Grup · R4N2GB", ns.reservesFormat.ListTitle(list))
+    list.runLabel = "Thursday Setup 12" -- the cut lands right after a space
+    assert.equals("Thursday Setup 1 · R4N2GB", ns.reservesFormat.ListTitle(list))
+    list.runLabel = "Thursday Setup  B" -- the cut lands on a space
+    assert.equals("Thursday Setup · R4N2GB", ns.reservesFormat.ListTitle(list))
   end)
 
   it("shows a whole night's list as before, with and without a start", function()
