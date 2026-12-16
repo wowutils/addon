@@ -570,8 +570,9 @@ function ns.reservesFormat.BuildAnnounceLines(list, items, rosterNames)
           end
         end
         -- the count rides on the last name, so packing never strands it on a line of its own
+        -- with a hard reserve on the item it isn't up for main spec rolls
         if #parts == 0 then
-          parts[1] = sformat("none here (%d not in raid), roll MS", away)
+          parts[1] = sformat(#hard > 0 and "none here (%d not in raid)" or "none here (%d not in raid), roll MS", away)
         elseif away > 0 then
           parts[#parts] = sformat("%s (+%d not in raid)", parts[#parts], away)
         end

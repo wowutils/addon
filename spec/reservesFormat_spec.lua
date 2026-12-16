@@ -407,14 +407,25 @@ describe("drop announce", function()
 
   it("says nobody here holds a reserve and the item goes to main spec rolls", function()
     local ns = newAddon()
+    local list = nightList(ns)
+    list.hard = {}
+    local lines = ns.reservesFormat.BuildAnnounceLines(list, drape, { "Me Self", "Cid Moor" })
+    assert.same({ "[Sapphiron Drape] SR: none here (4 not in raid), roll MS" }, lines)
+  end)
+
+  it("doesn't call main spec rolls on an item a hard reserve holds", function()
+    local ns = newAddon()
     local lines = ns.reservesFormat.BuildAnnounceLines(nightList(ns), drape, { "Me Self", "Cid Moor" })
-    assert.equals("[Sapphiron Drape] SR: none here (4 not in raid), roll MS", lines[2])
+    assert.same({
+      "[Sapphiron Drape] hard reserve for Ada Quill",
+      "[Sapphiron Drape] SR: none here (4 not in raid)",
+    }, lines)
   end)
 
   it("counts a first name on the list as here only when one raid member has it", function()
     local ns = newAddon()
     local lines = ns.reservesFormat.BuildAnnounceLines(nightList(ns), drape, { "Rowzy Forsen", "Rowzy Dale" })
-    assert.equals("[Sapphiron Drape] SR: none here (4 not in raid), roll MS", lines[2])
+    assert.equals("[Sapphiron Drape] SR: none here (4 not in raid)", lines[2])
   end)
 
   it("names every reserver without a roster", function()
