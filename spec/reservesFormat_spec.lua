@@ -289,6 +289,22 @@ describe("active list", function()
   end)
 end)
 
+describe("list faction", function()
+  local ns
+  before_each(function() ns = newAddon() end)
+
+  it("names the list's faction when it isn't the player's", function()
+    assert.equals("Horde", ns.reservesFormat.OtherFaction({ code = "A", faction = "HORDE" }, "Alliance"))
+    assert.equals("Alliance", ns.reservesFormat.OtherFaction({ code = "A", faction = "ALLIANCE" }, "Horde"))
+  end)
+
+  it("says nothing for the player's own faction or a list without one", function()
+    assert.is_nil(ns.reservesFormat.OtherFaction({ code = "A", faction = "HORDE" }, "Horde"))
+    assert.is_nil(ns.reservesFormat.OtherFaction({ code = "A" }, "Alliance"))
+    assert.is_nil(ns.reservesFormat.OtherFaction({ code = "A", faction = "HORDE" }, nil))
+  end)
+end)
+
 describe("list picker", function()
   local ns
   before_each(function() ns = newAddon() end)

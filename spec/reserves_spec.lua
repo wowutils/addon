@@ -493,6 +493,24 @@ describe("hidden list", function()
   end)
 end)
 
+describe("pasting a list", function()
+  it("imports a list for the other faction and says whose it is", function()
+    local ns = newAddon({ inGroup = false })
+    _G.UnitFactionGroup = function() return "Alliance", "Alliance" end
+    local ok, message = ns.reserves.ImportString(WowStub.readFile("spec/fixtures/reserves-list-group.wul1.txt"))
+    assert.is_true(ok)
+    assert.equals("Imported R4N2GB with 1 reserver. This list is for the Horde.", message)
+    assert.equals("R4N2GB", ns.reserves.GetActiveCode())
+  end)
+
+  it("imports a list for our own faction without a note", function()
+    local ns = newAddon({ inGroup = false })
+    _G.UnitFactionGroup = function() return "Horde", "Horde" end
+    local _, message = ns.reserves.ImportString(WowStub.readFile("spec/fixtures/reserves-list-group.wul1.txt"))
+    assert.equals("Imported R4N2GB with 1 reserver.", message)
+  end)
+end)
+
 describe("item tooltip", function()
   it("lists reservers with their bonus and a hard reserve with its note", function()
     local ns = newAddon({ inGroup = false })

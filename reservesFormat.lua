@@ -111,11 +111,23 @@ function private.cleanClass(value)
   return value
 end
 
-local factions = { ALLIANCE = true, HORDE = true }
+ns.reservesFormat.factionNames = { ALLIANCE = "Alliance", HORDE = "Horde" } -- the list's faction as players read it
+
 ---@param value any
 ---@return "ALLIANCE"|"HORDE"?
 function private.cleanFaction(value)
-  return factions[value] and value or nil
+  return ns.reservesFormat.factionNames[value] and value or nil
+end
+
+---The list's faction when it isn't the player's, for a note on import. Never a reason to refuse a list,
+---a leader may paste it on an alt.
+---@param list wowutils_reserveList
+---@param playerFaction string? UnitFactionGroup("player"), "Alliance" or "Horde"
+---@return string? faction as players read it
+function ns.reservesFormat.OtherFaction(list, playerFaction)
+  if not list.faction or type(playerFaction) ~= "string" then return nil end
+  if playerFaction:upper() == list.faction then return nil end
+  return ns.reservesFormat.factionNames[list.faction]
 end
 
 ---Validates one list as it arrives (data.lua, a paste or a raid share) and keeps only what the format

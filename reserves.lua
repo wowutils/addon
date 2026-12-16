@@ -285,7 +285,10 @@ function ns.reserves.ImportString(str)
   if cut then ns.reserves.Log("pasted %s", cut) end
   private.storeList(list, "paste")
   ns.reserves.SetActive(list.code)
-  return true, sformat("Imported %s with %d reserver%s.", list.code, #list.entries, #list.entries == 1 and "" or "s")
+  local message = sformat("Imported %s with %d reserver%s.", list.code, #list.entries, #list.entries == 1 and "" or "s")
+  local otherFaction = ns.reservesFormat.OtherFaction(list, (UnitFactionGroup("player")))
+  if otherFaction then message = sformat("%s This list is for the %s.", message, otherFaction) end
+  return true, message
 end
 
 ---Our own pick. The host's pick goes to the raid, with the list itself following once.

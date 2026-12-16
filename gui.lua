@@ -1448,6 +1448,7 @@ end
 ---@return string
 local function GetListDetails(list)
   local details = {}
+  if list.faction then tinsert(details, ns.reservesFormat.factionNames[list.faction]) end
   if list.startsAt then tinsert(details, date("Starts %a %d %b %H:%M", list.startsAt)) end
   if list.perCharacter then tinsert(details, sformat("%d per character", list.perCharacter)) end
   if list.source == "share" then tinsert(details, "shared by the raid leader") end
