@@ -682,8 +682,8 @@ function ns.reserves.PostMissing()
   if not list then
     return false, "No reserve list is active."
   end
-  -- on a hidden list only the host's copy knows who reserved
-  if list.hidden and not ns.reserves.IsHost() then
+  -- on a hidden list only the host of a group knows who reserved
+  if list.hidden and not ns.reserves.SeesHiddenReserves() then
     return false, "Only the raid leader sees who reserved on this list."
   end
   local missing = ns.reservesFormat.FindMissing(list, ns.reserves.RosterNames())
