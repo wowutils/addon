@@ -1,6 +1,1 @@
 package-as: wowutils
-
-ignore:
-  - tools
-  - spec
-  - .busted

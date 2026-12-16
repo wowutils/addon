@@ -651,26 +651,11 @@ function private.addTooltipLines(tooltip, itemId)
   end
 end
 
--- unverified on forever: newer clients use TooltipDataProcessor, older ones OnTooltipSetItem
-if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum.TooltipDataType then
-  TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
-    if tooltip.AddLine then
-      private.addTooltipLines(tooltip, data and data.id)
-    end
-  end)
-  ns.reserves.Log("item tooltips hooked through TooltipDataProcessor")
-elseif GameTooltip and GameTooltip:HasScript("OnTooltipSetItem") then
-  local function onSetItem(tooltip)
-    local _, link = tooltip:GetItem()
-    private.addTooltipLines(tooltip, link and tonumber(link:match("item:(%d+)")))
+TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
+  if tooltip.AddLine then
+    private.addTooltipLines(tooltip, data and data.id)
   end
-  for _, tooltip in ipairs({ GameTooltip, ItemRefTooltip }) do
-    tooltip:HookScript("OnTooltipSetItem", onSetItem)
-  end
-  ns.reserves.Log("item tooltips hooked through OnTooltipSetItem")
-else
-  ns.reserves.Log("no item tooltip hook on this client, tooltips won't show reserves")
-end
+end)
 
 -- the host repeats the active code when the group changes, so someone joining late gets the list too
 do
