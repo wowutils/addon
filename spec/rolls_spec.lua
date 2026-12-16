@@ -219,6 +219,7 @@ describe("the night's list", function()
     assert.equals("B", ns.reserves.GetActiveCode())
     assert.is_true((ns.reserves.rolls.StartRoll(drapeLink)))
     WowStub.units.raid2, WowStub.units.raid4 = nil, nil -- B's raiders leave, A's would now win the default
+    ns.reserves.GROUP_ROSTER_UPDATE()
     WowStub.now = WowStub.now + 3600
     assert.equals("B", ns.reserves.GetActiveCode())
   end)
@@ -233,6 +234,15 @@ describe("the night's list", function()
     assert.equals("B", ns.reserves.GetActiveCode())
     WowStub.now = WowStub.now + 4 * 3600 + 60
     assert.equals("LATER", ns.reserves.GetActiveCode())
+  end)
+
+  it("keeps the list on an award without a roll too", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = copy(raidUnits), leader = "raid1" })
+    twoGroups(ns)
+    assert.is_true((ns.reserves.rolls.AwardFree("Rowzy Forsen", headLink)))
+    WowStub.units.raid2, WowStub.units.raid4 = nil, nil
+    ns.reserves.GROUP_ROSTER_UPDATE()
+    assert.equals("B", ns.reserves.GetActiveCode())
   end)
 
   it("keeps the host's own pick when a roll starts", function()

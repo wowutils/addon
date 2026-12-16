@@ -201,7 +201,7 @@ local function unitKey(unitOrName)
 end
 
 ---Fresh globals for one spec. opts.units maps unit tokens to {first, last}.
----@param opts {now:number?, units:table?, inGroup:boolean?, inRaid:boolean?, noInstanceCategory:boolean?, secret:table?}?
+---@param opts {now:number?, units:table?, inGroup:boolean?, inRaid:boolean?, noInstanceCategory:boolean?, secret:table?, faction:string?}?
 function WowStub.reset(opts)
   opts = opts or {}
   WowStub.now = opts.now or 1765310400
@@ -291,6 +291,10 @@ function WowStub.reset(opts)
     return opts.inGroup or false
   end
   _G.IsInRaid = function() return opts.inRaid or false end
+  _G.UnitFactionGroup = function()
+    local faction = opts.faction or "Horde"
+    return faction, faction
+  end
   _G.Ambiguate = function(name) return name end
   _G.securecallfunction = function(fn, ...) return fn(...) end
   _G.geterrorhandler = function() return error end

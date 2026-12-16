@@ -10,6 +10,7 @@ local function newAddon(opts)
     units = opts.units or { player = { "Me", "Self" } },
     aliases = opts.aliases,
     secret = opts.secret,
+    faction = opts.faction,
   })
   local ns = WowStub.load(WowStub.newNs(), { "enums.lua", "helpers.lua", "json.lua", "reservesFormat.lua" })
   ns.debugMode = opts.debugMode
@@ -489,6 +490,13 @@ describe("hidden list", function()
     assert.same({}, ns.sent)
   end)
 
+  it("answers /wu sr test from a raider's copy with their own reserves only", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
+    useHidden(ns, "Rowzy Forsen")
+    ns.reserves.SlashCommand("test Tamsin Vale")
+    assert.same({ "You have no reserves on K7Q2MX." }, WowStub.printed)
+  end)
+
   it("doesn't post who is missing from a raider's copy", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
     useHidden(ns, "Rowzy Forsen")
@@ -526,8 +534,7 @@ end)
 
 describe("pasting a list", function()
   it("imports a list for the other faction and says whose it is", function()
-    local ns = newAddon({ inGroup = false })
-    _G.UnitFactionGroup = function() return "Alliance", "Alliance" end
+    local ns = newAddon({ inGroup = false, faction = "Alliance" })
     local ok, message = ns.reserves.ImportString(WowStub.readFile("spec/fixtures/reserves-list-group.wul1.txt"))
     assert.is_true(ok)
     assert.equals("Imported R4N2GB with 1 reserver. This list is for the Horde.", message)
@@ -535,8 +542,7 @@ describe("pasting a list", function()
   end)
 
   it("imports a list for our own faction without a note", function()
-    local ns = newAddon({ inGroup = false })
-    _G.UnitFactionGroup = function() return "Horde", "Horde" end
+    local ns = newAddon({ inGroup = false, faction = "Horde" })
     local _, message = ns.reserves.ImportString(WowStub.readFile("spec/fixtures/reserves-list-group.wul1.txt"))
     assert.equals("Imported R4N2GB with 1 reserver.", message)
   end)
