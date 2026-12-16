@@ -478,14 +478,21 @@ function ns.reservesFormat.BuildSrReply(list, name, itemText, groupNames)
   return ns.reservesFormat.PackChatLines(sformat("Your reserves on %s: ", list.code), parts)
 end
 
----Raid chat lines for a loot window: each reserved item once, with its reservers, and a hard
----reserve with whom it's held for and its note.
+ns.reservesFormat.chatLabelLength = 24 -- a group's label in raid chat, short enough to keep an item and its reservers on one line
+
+---Raid chat lines for a loot window: each reserved item once, with the reservers in the raid, and a
+---hard reserve with whom it's held for and its note. Reservers elsewhere are only counted, a night
+---split over two raids shouldn't make the leader work out who is hers. Hard reserves are always named,
+---they are the host's own call.
 ---@param list wowutils_reserveList
 ---@param items {itemId:number, itemLink:string}[] in window order
+---@param rosterNames string[]? everyone in the raid, see MatchesReserver. nil names every reserver
 ---@return string[] lines
-function ns.reservesFormat.BuildAnnounceLines(list, items)
+function ns.reservesFormat.BuildAnnounceLines(list, items, rosterNames)
   local lines = {}
   local seen = {}
+  local label = private.cleanText(list.runLabel, ns.reservesFormat.chatLabelLength)
+  local headFormat = label and sformat("%%s SR (%s): ", (label:gsub("%%", "%%%%"))) or "%s SR: "
   for _, item in ipairs(items) do
     if not seen[item.itemId] then
       seen[item.itemId] = true
@@ -501,11 +508,21 @@ function ns.reservesFormat.BuildAnnounceLines(list, items)
         end
       end
       if #soft > 0 then
-        local parts = {}
+        local parts, away = {}, 0
         for _, reserver in ipairs(soft) do
-          tinsert(parts, reserver.name .. bonusText(reserver.bonus))
+          if private.inRoster(reserver.name, rosterNames) then
+            tinsert(parts, reserver.name .. bonusText(reserver.bonus))
+          else
+            away = away + 1
+          end
         end
-        for _, line in ipairs(ns.reservesFormat.PackChatLines(sformat("%s SR: ", item.itemLink), parts)) do
+        -- the count rides on the last name, so packing never strands it on a line of its own
+        if #parts == 0 then
+          parts[1] = sformat("none here (%d not in raid), roll MS", away)
+        elseif away > 0 then
+          parts[#parts] = sformat("%s (+%d not in raid)", parts[#parts], away)
+        end
+        for _, line in ipairs(ns.reservesFormat.PackChatLines(sformat(headFormat, item.itemLink), parts)) do
           tinsert(lines, line)
         end
       end
@@ -668,6 +685,17 @@ end
 ---@return wowutils_rollSession
 function ns.reservesFormat.NewRollSession(id, itemId, itemLink, now, seconds)
   return { id = id, itemId = itemId, itemLink = itemLink, endsAt = now + seconds, rolls = {}, choices = {}, awarded = {} }
+end
+
+---@param entryName string
+---@param rosterNames string[]? nil counts everyone as here
+---@return boolean
+function private.inRoster(entryName, rosterNames)
+  if not rosterNames then return true end
+  for _, rosterName in ipairs(rosterNames) do
+    if ns.reservesFormat.MatchesReserver(entryName, rosterName, rosterNames) then return true end
+  end
+  return false
 end
 
 ---Whether a list entry is this group member. A first name alone on either side counts only when exactly

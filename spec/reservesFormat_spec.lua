@@ -334,6 +334,57 @@ describe("drop announce", function()
       "[Head of Onyxia] hard reserve for Rowzy Forsen: Raid leader for the buff",
     }, lines)
   end)
+
+  local function nightList(ns, runLabel)
+    return assert(ns.reservesFormat.ParseList({
+      code = "R4N2GB",
+      runLabel = runLabel,
+      entries = {
+        { name = "Tamsin Vale", items = { { itemId = 17078, bonus = 20 } } },
+        { name = "Rowzy", items = { { itemId = 17078 } } },
+        { name = "Ada Quill", items = { { itemId = 17078, bonus = 10 } } },
+        { name = "Bo Brand", items = { { itemId = 17078 } } },
+      },
+      hard = { { itemId = 17078, ["for"] = "Ada Quill" } },
+    }))
+  end
+  local drape = { { itemId = 17078, itemLink = "[Sapphiron Drape]" } }
+
+  it("names the reservers in the raid and counts the rest", function()
+    local ns = newAddon()
+    local lines = ns.reservesFormat.BuildAnnounceLines(nightList(ns), drape, { "Me Self", "Tamsin Vale", "Rowzy Forsen" })
+    assert.same({
+      "[Sapphiron Drape] hard reserve for Ada Quill",
+      "[Sapphiron Drape] SR: Tamsin Vale +20, Rowzy (+2 not in raid)",
+    }, lines)
+  end)
+
+  it("says nobody here holds a reserve and the item goes to main spec rolls", function()
+    local ns = newAddon()
+    local lines = ns.reservesFormat.BuildAnnounceLines(nightList(ns), drape, { "Me Self", "Cid Moor" })
+    assert.equals("[Sapphiron Drape] SR: none here (4 not in raid), roll MS", lines[2])
+  end)
+
+  it("counts a first name on the list as here only when one raid member has it", function()
+    local ns = newAddon()
+    local lines = ns.reservesFormat.BuildAnnounceLines(nightList(ns), drape, { "Rowzy Forsen", "Rowzy Dale" })
+    assert.equals("[Sapphiron Drape] SR: none here (4 not in raid), roll MS", lines[2])
+  end)
+
+  it("names every reserver without a roster", function()
+    local ns = newAddon()
+    local lines = ns.reservesFormat.BuildAnnounceLines(nightList(ns), drape, nil)
+    assert.equals("[Sapphiron Drape] SR: Tamsin Vale +20, Ada Quill +10, Bo Brand, Rowzy", lines[2])
+  end)
+
+  it("names the group in the line and keeps it within one message under a long label", function()
+    local ns = newAddon()
+    local link = "|cffa335ee|Hitem:17078::::::::60:::::|h[A Rather Long Epic Item Name Indeed]|h|r"
+    local list = nightList(ns, "Thursday Progression Setup 1 Run 2")
+    local lines = ns.reservesFormat.BuildAnnounceLines(list, { { itemId = 17078, itemLink = link } }, { "Tamsin Vale", "Ada Quill" })
+    assert.equals(link .. " SR (Thursday Progression Set): Tamsin Vale +20, Ada Quill +10 (+2 not in raid)", lines[2])
+    for _, line in ipairs(lines) do assert.is_true(#line <= 255) end
+  end)
 end)
 
 describe("award store prune", function()

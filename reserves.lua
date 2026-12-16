@@ -598,7 +598,8 @@ do
         end
       end
     end
-    local lines = ns.reservesFormat.BuildAnnounceLines(list, fresh)
+    -- alone the roster is only us, which would hide every reserver from a host trying a list out
+    local lines = ns.reservesFormat.BuildAnnounceLines(list, fresh, IsInGroup() and ns.reserves.RosterNames() or nil)
     if #lines == 0 then return end
     ns.reserves.LogOnce("announce", "announcing reserved drops (%d line(s))", #lines)
     ns.reserves.SendChat(lines, ns.reserves.GroupChatType())
