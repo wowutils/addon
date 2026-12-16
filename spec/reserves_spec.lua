@@ -499,6 +499,31 @@ describe("hidden list", function()
   end)
 end)
 
+describe("the default list", function()
+  local function twoGroups(ns)
+    local lists = WowUtilsDB.localData.reserves.lists
+    for code, name in pairs({ A = "Tamsin Vale", B = "Rowzy Forsen" }) do
+      lists[code] = assert(ns.reservesFormat.ParseList({ code = code, startsAt = GetServerTime(), entries = {
+        { name = name, items = { { itemId = 17078 } } },
+      } }))
+      lists[code].source = "file"
+    end
+  end
+
+  it("reads the roster once until the group changes, and follows the change", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = { player = { "Me", "Self" }, raid1 = { "Me", "Self" }, raid2 = { "Rowzy", "Forsen" } }, leader = "raid2" })
+    twoGroups(ns)
+    local reads, rosterNames = 0, ns.reserves.RosterNames
+    ns.reserves.RosterNames = function() reads = reads + 1 return rosterNames() end
+    assert.equals("B", ns.reserves.GetActiveCode())
+    assert.equals("B", ns.reserves.GetActiveCode())
+    assert.equals(1, reads)
+    WowStub.units.raid2 = { "Tamsin", "Vale" }
+    ns.reserves.GROUP_ROSTER_UPDATE()
+    assert.equals("A", ns.reserves.GetActiveCode())
+  end)
+end)
+
 describe("pasting a list", function()
   it("imports a list for the other faction and says whose it is", function()
     local ns = newAddon({ inGroup = false })

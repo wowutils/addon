@@ -310,6 +310,7 @@ end
 --#end region
 
 --#region active list
+local raidCounts = setmetatable({}, { __mode = "k" }) -- list -> {roster, count}, a new list copy counts again
 ---The list whose night window covers now. A night that already started beats one that is only in its
 ---lead time, so back to back nights hand over at the second one's start. Lists of one night start
 ---together, one per group, so a tie goes to the list kept for the night, then to the one with the
@@ -320,17 +321,20 @@ end
 ---@param keptCode string? the list kept for the night, it wins a tie and nothing else
 ---@return string? code
 function ns.reservesFormat.SelectDefaultCode(lists, now, rosterNames, keptCode)
-  local inRaid = {} -- code -> reservers in the raid, only counted for lists that tie
+  -- reservers in the raid, only counted for lists that tie, and kept while the roster table is the same
   local function countInRaid(code)
     if not rosterNames then return 0 end
-    if not inRaid[code] then
+    local list = lists[code]
+    local counted = raidCounts[list]
+    if not counted or counted.roster ~= rosterNames then
       local count = 0
-      for _, entry in ipairs(lists[code].entries or {}) do
+      for _, entry in ipairs(list.entries or {}) do
         if private.inRoster(entry.name, rosterNames) then count = count + 1 end
       end
-      inRaid[code] = count
+      counted = { roster = rosterNames, count = count }
+      raidCounts[list] = counted
     end
-    return inRaid[code]
+    return counted.count
   end
   ---@return boolean
   local function winsTie(code, best)

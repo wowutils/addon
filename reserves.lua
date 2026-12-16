@@ -199,11 +199,23 @@ function private.refresh()
   if ns.gui and ns.gui.OnReservesChanged then ns.gui:OnReservesChanged() end
 end
 
----@return string? code
-function ns.reserves.GetActiveCode()
-  local store = private.store()
-  -- alone the roster is only us, which says nothing about which group's list is ours
-  return ns.reservesFormat.ResolveActiveCode(store.active, store.lists, GetServerTime(), IsInGroup() and ns.reserves.RosterNames() or nil, store.kept)
+do
+  -- every item tooltip asks for the active list, so the roster is read once per group change
+  local rosterNames
+
+  ---@return string? code
+  function ns.reserves.GetActiveCode()
+    local store = private.store()
+    -- alone the roster is only us, which says nothing about which group's list is ours
+    if IsInGroup() then
+      rosterNames = rosterNames or ns.reserves.RosterNames()
+    end
+    return ns.reservesFormat.ResolveActiveCode(store.active, store.lists, GetServerTime(), IsInGroup() and rosterNames or nil, store.kept)
+  end
+
+  function private.forgetRoster()
+    rosterNames = nil
+  end
 end
 
 ---Keeps the default list once the night's loot starts. The default follows who is in the raid, so
@@ -751,6 +763,7 @@ do
 end
 
 function ns.reserves.GROUP_ROSTER_UPDATE()
+  private.forgetRoster()
   private.groupChanged()
 end
 
