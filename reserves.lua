@@ -227,12 +227,19 @@ function ns.reserves.GetActiveList()
   return code and private.store().lists[code] or nil
 end
 
+---Whether we see every reserver on a hidden list: only as the host of a group. Alone we are our own
+---host, which would show a raider everything from a full copy someone left on their PC.
+---@return boolean
+function ns.reserves.SeesHiddenReserves()
+  return IsInGroup() and ns.reserves.IsHost()
+end
+
 ---The active list as this player may see it. The host sees everything, on a hidden list everyone else
----sees their own reserves only, even from a full copy someone left on their PC.
+---sees their own reserves only.
 ---@return wowutils_reserveList?
 function ns.reserves.GetVisibleList()
   local list = ns.reserves.GetActiveList()
-  if not (list and list.hidden) or ns.reserves.IsHost() then return list end
+  if not (list and list.hidden) or ns.reserves.SeesHiddenReserves() then return list end
   return ns.reservesFormat.OwnReservesOnly(list, ns.me.name, ns.reserves.RosterNames())
 end
 

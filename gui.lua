@@ -1453,7 +1453,7 @@ local function GetListDetails(list)
   if list.perCharacter then tinsert(details, sformat("%d per character", list.perCharacter)) end
   if list.source == "share" then tinsert(details, "shared by the raid leader") end
   if list.source == "paste" then tinsert(details, "pasted") end
-  if list.hidden and not ns.reserves.IsHost() then
+  if list.hidden and not ns.reserves.SeesHiddenReserves() then
     tinsert(details, "other reserves stay hidden until the raid is over")
   end
   return table.concat(details, ", ")

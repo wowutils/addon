@@ -461,6 +461,12 @@ describe("hidden list", function()
     assert.same({ "Soft reserves (K7Q2MX)", "Hard reserve: Rowzy Forsen (Raid leader for the buff)" }, tooltipLines(ns, 18423))
   end)
 
+  it("shows a raider alone only their own reserve, out of a group nobody is the host", function()
+    local ns = newAddon({ inGroup = false })
+    useHidden(ns)
+    assert.same({ "Soft reserves (K7Q2MX)", "Me Self |  " }, tooltipLines(ns, 17078))
+  end)
+
   it("shows the host every reserver", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
     useHidden(ns)
