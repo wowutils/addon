@@ -5,8 +5,7 @@
 local addon_name, ns = ...
 
 if not ns.IsForever then return end
--- other files check `if ns.reserves` rather than the client, so reserves can reach retail by dropping
--- the line above
+-- other files check `if ns.reserves`, not the client, so dropping the line above brings reserves to retail
 
 local sformat, tinsert, tconcat = string.format, table.insert, table.concat
 local GetServerTime = GetServerTime
@@ -24,16 +23,11 @@ local types = ns.enums.addonMessagesTypes
 ---@field kept {code:string, at:number}? the list the host's first roll or award kept for the night
 ---@field log string[] the last lines of ns.reserves.Log
 
----@return wowutils_reservesStore
 function private.store()
   return WowUtilsDB.localData.reserves
 end
 
---#region log
--- the saved copy goes once the Forever loot APIs are confirmed in game. until then a real raid leaves a
--- trace without debug mode, /wu sr log shows it
----A line for the saved log, also printed in debug mode. Arguments are formatted like Debug.print.
----@param str string
+-- the saved copy goes once the Forever loot APIs are confirmed in game, until then /wu sr log shows a raid
 function ns.reserves.Log(str, ...)
   local count = select("#", ...)
   local args = { ... }
@@ -51,19 +45,13 @@ function ns.reserves.Log(str, ...)
 end
 
 local onceLogged = {}
----Logs the first time a behaviour runs, so the log shows it fired without filling up
----@param key string
----@param str string
+-- once per key, so the log shows it fired without filling up
 function ns.reserves.LogOnce(key, str, ...)
   if onceLogged[key] then return end
   onceLogged[key] = true
   ns.reserves.Log(str, ...)
 end
---#end region
 
---#region group and host
----Units of everyone in our group, us included. "raidN" covers us inside a raid, "player" otherwise.
----@return string[]
 function private.groupUnits()
   if not IsInGroup() then
     return { "player" }
@@ -83,7 +71,6 @@ function private.groupUnits()
   return units
 end
 
----@return string[]
 function ns.reserves.RosterNames()
   local names = {}
   for _, unit in ipairs(private.groupUnits()) do
@@ -93,8 +80,6 @@ function ns.reserves.RosterNames()
   return names
 end
 
----The master looter's unit, when the loot method is master loot.
----@return string?
 function ns.reserves.MasterLooterUnit()
   -- unverified on forever: classic era keeps the global, newer clients moved it to C_PartyInfo
   local getLootMethod = (C_PartyInfo and C_PartyInfo.GetLootMethod) or GetLootMethod
@@ -112,10 +97,7 @@ function ns.reserves.MasterLooterUnit()
   return nil
 end
 
----The one host of the group: the master looter under master loot, else the leader. Only the host
----announces drops, answers "!sr" and shares the list, so a raid never hears it twice. Alone, we are our
----own host, so a list can be tried out without a group.
----@return string? unit
+-- master looter under master loot, else the leader. alone we are our own host, so a list can be tried solo
 function private.hostUnit()
   if not IsInGroup() then return "player" end
   local ml = ns.reserves.MasterLooterUnit()
@@ -126,21 +108,13 @@ function private.hostUnit()
   return nil
 end
 
----@return boolean
 function ns.reserves.IsHost()
   local unit = private.hostUnit()
   return unit ~= nil and (unit == "player" or UnitIsUnit("player", unit))
 end
 
----The group unit a sender name belongs to. How CHAT_MSG_ADDON and whispers spell a two part name on
----Forever isn't known yet, so this goes from strict to lenient and logs which way it got there:
----an exact name-surname match; a first name alone when exactly one member has it; else the client's
----own reading of the name as a unit.
----Strict callers (roll lines, roll picks, the master loot give) only take the first two: the client's
----own reading can't tell two members with one first name apart, and those paths decide who gets loot.
----@param name string?
----@param strict boolean?
----@return string? unit
+-- Forever's two part spelling isn't known: exact name-surname, a first name only one member has, the client's unit.
+-- strict callers (roll lines, picks, the give) stop at the first two, the client can't tell two first names apart
 function ns.reserves.ResolveSender(name, strict)
   local slug = ns.helpers.NormalizeCharacterName(name)
   if not slug then return nil end
@@ -179,22 +153,17 @@ function ns.reserves.ResolveSender(name, strict)
   return unit
 end
 
----@param name string
----@return boolean
 function ns.reserves.IsHostSender(name)
   local unit = ns.reserves.ResolveSender(name)
   local host = private.hostUnit()
   return unit ~= nil and host ~= nil and UnitIsUnit(unit, host)
 end
 
----@return "RAID"|"PARTY"|nil
 function ns.reserves.GroupChatType()
   if not IsInGroup() then return nil end
   return IsInRaid() and "RAID" or "PARTY"
 end
---#end region
 
---#region lists
 function private.refresh()
   if ns.gui and ns.gui.OnReservesChanged then ns.gui:OnReservesChanged() end
 end
@@ -203,7 +172,6 @@ do
   -- every item tooltip asks for the active list, so the roster is read once per group change
   local rosterNames
 
-  ---@return string? code
   function ns.reserves.GetActiveCode()
     local store = private.store()
     -- alone the roster is only us, which says nothing about which group's list is ours
@@ -218,10 +186,7 @@ do
   end
 end
 
----Keeps the default list once the night's loot starts. The default follows who is in the raid, so
----while it forms it can move to another group's list, and one night's awards would end up split over
----two codes. The kept list only wins a tie, a list that starts later still takes over at its start.
----A pick the host made stays as it is.
+-- pin the default list once loot starts, so one night's awards don't split over two codes
 function ns.reserves.KeepActive()
   local store = private.store()
   if ns.reservesFormat.IsActiveFresh(store.active, GetServerTime()) then return end
@@ -233,35 +198,27 @@ function ns.reserves.KeepActive()
   store.kept = { code = code, at = GetServerTime() }
 end
 
----@return wowutils_reserveList?
 function ns.reserves.GetActiveList()
   local code = ns.reserves.GetActiveCode()
   return code and private.store().lists[code] or nil
 end
 
----Whether we see every reserver on a hidden list: only as the host of a group. Alone we are our own
----host, which would show a raider everything from a full copy someone left on their PC.
----@return boolean
+-- only as the host of a group, alone we'd see a full copy someone left on their PC
 function ns.reserves.SeesHiddenReserves()
   return IsInGroup() and ns.reserves.IsHost()
 end
 
----The active list as this player may see it. The host sees everything, on a hidden list everyone else
----sees their own reserves only.
----@return wowutils_reserveList?
+-- on a hidden list everyone but the host sees their own reserves only
 function ns.reserves.GetVisibleList()
   local list = ns.reserves.GetActiveList()
   if not (list and list.hidden) or ns.reserves.SeesHiddenReserves() then return list end
   return ns.reservesFormat.OwnReservesOnly(list, ns.me.name, ns.reserves.RosterNames())
 end
 
----@return table<string, wowutils_reserveList>
 function ns.reserves.GetLists()
   return private.store().lists
 end
 
----@param list wowutils_reserveList
----@param source "file"|"paste"|"share"
 function private.storeList(list, source)
   list.source = source
   list.receivedAt = GetServerTime()
@@ -269,9 +226,7 @@ function private.storeList(list, source)
   private.refresh()
 end
 
----Lists from wowutils_data. The file is the source of truth for the lists it carries, so a file list
----it no longer carries is dropped. Pasted and shared lists are left alone.
----@param data table GetFullData()
+-- the file is the truth for its lists, a file list it no longer carries goes
 function ns.reserves.ImportFromData(data)
   local lists, problems = ns.reservesFormat.ReadDataReserves(data)
   for _, problem in ipairs(problems) do
@@ -295,9 +250,7 @@ function ns.reserves.ImportFromData(data)
   ns.Debug.print("reserves: read %s list(s) from the data file", #lists)
 end
 
----A pasted WUL1: string becomes the active list right away, a paste is a deliberate pick. For the host
----that also sends it to the raid.
----@param str string
+-- a paste is a deliberate pick, it becomes the active list right away
 ---@return boolean ok
 ---@return string message shown to the player
 function ns.reserves.ImportString(str)
@@ -314,8 +267,7 @@ function ns.reserves.ImportString(str)
   return true, message
 end
 
----Our own pick. The host's pick goes to the raid, with the list itself following once.
----@param code string
+-- the host's pick goes to the raid, the list itself follows once
 function ns.reserves.SetActive(code)
   local store = private.store()
   if not store.lists[code] then return end
@@ -327,7 +279,6 @@ function ns.reserves.SetActive(code)
   private.refresh()
 end
 
----The host sends the active list to the raid again.
 ---@return boolean ok
 ---@return string message shown to the player
 function ns.reserves.ShareActive()
@@ -341,9 +292,7 @@ function ns.reserves.ShareActive()
   private.shareList(code)
   return true, sformat("Sharing %s with the group.", code)
 end
---#end region
 
---#region raid messages
 local shareInterval = 30 -- one whole list per code this often at most, a reload of half the raid asks many times
 
 function private.broadcastActive()
@@ -357,9 +306,7 @@ end
 
 do
   local lastShared, pending = {}, {}
-  ---The whole list to the raid. A call inside the interval sends once more when it ends, with the list
-  ---as it is then, so a change made just after a share still goes out.
-  ---@param code string
+  -- a call inside the interval sends once more when it ends, so a later change still goes out
   function private.shareList(code)
     if not IsInGroup() or pending[code] then return end
     local wait = shareInterval - (GetTime() - (lastShared[code] or -shareInterval))
@@ -381,9 +328,7 @@ end
 
 do
   local lastRequested, pending = {}, {}
-  ---Asks the host for a list. A call inside the interval asks once more when it ends, unless the list
-  ---arrived in the meantime.
-  ---@param code string
+  -- a call inside the interval asks once more when it ends, unless the list arrived
   function private.requestList(code)
     if pending[code] then return end
     local wait = shareInterval - (GetTime() - (lastRequested[code] or -shareInterval))
@@ -407,9 +352,6 @@ end
 ---@type table<string, fun(data:any, sender:string)>
 local handlers = {}
 
----A handler for one group message type, called with what its parser in mapping.lua read.
----@param msgType wowutils_enums_addonMessageTypes
----@param handler fun(data:any, sender:string)
 function ns.reserves.RegisterGroupHandler(msgType, handler)
   handlers[msgType] = handler
 end
@@ -417,8 +359,7 @@ end
 ns.reserves.RegisterGroupHandler(types.reservesActive, function(data, sender)
   local code = ns.reservesFormat.CleanCode(data.code)
   if not code then return end
-  -- "ignored" lines are logged once per reason and sender, so someone spamming can't push the
-  -- first raid's trace out of the log
+  -- once per reason and sender, so spam can't push the first raid's trace out of the log
   if ns.reserves.IsHost() then
     ns.reserves.LogOnce("ignoredActive:host:" .. sender, "ignored active list '%s' from '%s', we are the host", code, sender)
     return
@@ -440,8 +381,7 @@ end)
 ns.reserves.RegisterGroupHandler(types.reservesListShare, function(data, sender)
   local store = private.store()
   local active = store.active
-  -- a share only fills in the list we follow, from the host we follow it from. the IsHost() part is
-  -- defence in depth: IsHostSender below already turns away anyone but the host, and the host is us
+  -- only the list we follow, from the host we follow it from
   if ns.reserves.IsHost() or not active or active.by == "self" then
     ns.reserves.LogOnce("ignoredShare:notFollowing:" .. sender, "ignored a list from '%s', we don't follow anyone's list", sender)
     return
@@ -492,8 +432,7 @@ end
 do
   ---@type table<string, {version:string, protocol:number}>?
   local pending
-  ---every answer heard, check or not: someone who answered a check moments ago stays quiet for
-  ---pongInterval, so a second check counts their recent answer instead
+  -- every answer heard: someone who answered moments ago stays quiet, so a second check counts that answer
   ---@type table<string, {version:string, protocol:number, at:number}>
   local heard = {}
   local checkTime = 15 -- replies are jittered up to 10 seconds
@@ -509,9 +448,7 @@ do
     end
   end)
 
-  ---Asks the group who runs the addon. 1.0.12 and older drop group messages, so it never answers and shows as
-  ---"no addon or an old one".
-  ---@param report fun(text:string)? gets the summary once the replies are in
+  -- 1.0.12 and older drop group messages, so they show as "no addon or an old one"
   ---@return boolean ok
   ---@return string message shown to the player
   function ns.reserves.StartVersionCheck(report)
@@ -547,22 +484,13 @@ do
   end
 end
 
----Entry point from the parsers in mapping.lua for the group message types.
----@param msgType wowutils_enums_addonMessageTypes
----@param data any what the parser read
----@param channel string
----@param sender string
 function ns.reserves.OnGroupMessage(msgType, data, channel, sender)
   local handler = handlers[msgType]
   if not handler then return end
   ns.reserves.LogOnce("groupMessage:" .. msgType, "first '%s' message arrived on %s from '%s'", msgType, channel, sender)
   handler(data, sender)
 end
---#end region
 
---#region chat
----@param itemId number
----@return string
 function private.itemText(itemId)
   local getItemInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
   local link = getItemInfo and select(2, getItemInfo(itemId))
@@ -570,19 +498,12 @@ function private.itemText(itemId)
 end
 
 do
-  ---raid lines held while chat is restricted (encounters), sent once the restriction lifts. bounded:
-  ---a long restriction keeps the newest lines and drops anything too old to still be about the loot
-  ---on screen. whispers aren't held, the raider just asks again
+  -- raid lines held while chat is restricted, stale ones dropped. whispers aren't held, the raider asks again
   local held = {} -- {line:string, chatType:string, at:number}[]
   local maxHeld = 20
   local heldKeepTime = 60
 
-  ---Chat through ChatThrottleLib, so our lines queue behind the raid's other addons instead of
-  ---getting us disconnected. Alone there is no raid chat, the lines are printed for us only: that stands
-  ---in for raid chat on purpose, so a host can try everything out alone (/wu sr test).
-  ---@param lines string[]
-  ---@param chatType "RAID"|"PARTY"|"WHISPER"|nil
-  ---@param target string?
+  -- through ChatThrottleLib so we queue behind other addons. alone the lines print for us, so a host can test solo
   function ns.reserves.SendChat(lines, chatType, target)
     if not chatType then
       for _, line in ipairs(lines) do
@@ -624,8 +545,7 @@ end
 
 do
   local announced = {} -- per session, a re-opened corpse fires LOOT_READY again
-  ---Called from the LOOT_READY loop in randomThings.lua with every item in the window.
-  ---@param items {itemLink:string, sourceGuid:string?, slot:number?, quality:number?}[]
+  -- called from the LOOT_READY loop in randomThings.lua
   function ns.reserves.OnLootWindow(items)
     if ns.reserves.rolls then
       ns.reserves.rolls.OnLootWindow(items)
@@ -662,8 +582,7 @@ do
     if type(text) ~= "string" or not text:lower():match("^%s*!sr%s*$") then return end
     local slug = ns.helpers.NormalizeCharacterName(sender)
     if not slug then return end
-    -- strangers get nothing, only our own group. a whisper to ourselves is answered too, that's how
-    -- the reply is tried out alone
+    -- only our own group, and ourselves so the reply can be tried out alone
     if not ns.reserves.IsHost() then return end
     local isSelf = slug == ns.helpers.NormalizeCharacterName(ns.me.name)
     if not isSelf and not (IsInGroup() and ns.reserves.ResolveSender(sender)) then return end
@@ -674,7 +593,6 @@ do
   end
 end
 
----Posts the raid members who reserved nothing on the active list.
 ---@return boolean ok
 ---@return string? message shown to the player when nothing was posted
 function ns.reserves.PostMissing()
@@ -693,11 +611,7 @@ function ns.reserves.PostMissing()
   ns.reserves.SendChat(ns.reservesFormat.PackChatLines(sformat("No reserve yet on %s (%d): ", list.code, #missing), missing), ns.reserves.GroupChatType())
   return true
 end
---#end region
 
---#region tooltip
----@param tooltip GameTooltip
----@param itemId number?
 function private.addTooltipLines(tooltip, itemId)
   if not itemId then return end
   local list = ns.reserves.GetVisibleList()
@@ -719,8 +633,7 @@ function private.addTooltipLines(tooltip, itemId)
   end
 end
 
--- unverified on forever: newer clients route every tooltip through TooltipDataProcessor, older ones fire
--- OnTooltipSetItem, so take whichever exists
+-- unverified on forever: newer clients use TooltipDataProcessor, older ones OnTooltipSetItem
 if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum.TooltipDataType then
   TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
     if tooltip.AddLine then
@@ -740,9 +653,7 @@ elseif GameTooltip and GameTooltip:HasScript("OnTooltipSetItem") then
 else
   ns.reserves.Log("no item tooltip hook on this client, tooltips won't show reserves")
 end
---#end region
 
---#region raid start
 -- the host repeats the active code when the group changes, so someone joining late gets the list too
 do
   local lastBroadcast = 0
@@ -781,10 +692,8 @@ ns.DealAfterLoadingScreen("reservesStart", function()
     end
   end
 end)
---#end region
 
----"/wu sr ..." commands, the rest of /wu opens the window
----@param args string everything after "sr"
+-- "/wu sr ..." commands, the rest of /wu opens the window
 function ns.reserves.SlashCommand(args)
   args = (args or ""):gsub("^%s+", ""):gsub("%s+$", "")
   local command, rest = args:match("^(%S*)%s*(.-)$")

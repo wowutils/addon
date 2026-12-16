@@ -296,16 +296,13 @@ function ns.dataImport.ImportDroptimizers()
   ---@diagnostic disable-next-line: undefined-global
   local t = WowUtilsPublicDataAPI.GetFullData()
   ---@cast t wowutilsData_import
-  -- reserves are read on every load, ahead of the skip below: an install that already imported this
-  -- file before it read reserves would otherwise wait for the next file change to see any lists.
-  -- the reserves reader checks schemaVersion itself, a newer envelope only skips the reserves block
+  -- reserves are read on every load, ahead of the skip below. they check schemaVersion themselves
   if ns.reserves then
     ns.reserves.ImportFromData(t)
   end
   local force = ns.forceDroptimizerReimport
   if not force and WowUtilsDB.lastDataImport and WowUtilsDB.lastDataImport >= t.writtenAt then return end
-  -- the rest only reads fields every version so far carries (4 added optional ones, 5 added reserves),
-  -- so a newer envelope is read the same way instead of being refused whole
+  -- the rest only reads fields every version so far carries, so a newer envelope reads the same
   if (tonumber(t.schemaVersion) or 0) > ns.config.dataSchemaVersion then
     ns.Debug.print("data file schema %s is newer than this addon knows (%s)", tostring(t.schemaVersion), ns.config.dataSchemaVersion)
   end

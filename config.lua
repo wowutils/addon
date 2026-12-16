@@ -20,9 +20,7 @@ if ns.IsRetail then
     timestampOffset = 1767225600, -- 	01/01/26 00:00:00 UTC
     currentDBVersion = 4, -- 3: sim items are keyed itemId -> array of entries, so a sim can report the same item for more than one slot/source, 4: itemCache replaced by itemCache2 (short item strings)
     configVersion = 6, -- >= 5 - payloads are zlib wrapped
-    -- newest wowutils_data envelope we read. the bridge writes 4 with an optional reserves block per
-    -- group, the ceiling sits one above so a bridge that bumps the envelope for something else still
-    -- has its reserves read
+    -- newest wowutils_data envelope we read, one above the bridge's 4 so a bump for something else keeps reserves
     dataSchemaVersion = 5,
     droptimizerKeepTime = 14*24*60*60, -- 14 days. shared by the import and the cleanup sweep so the two can't fight over the same sims
     itemCacheSync = true,
@@ -109,9 +107,7 @@ else -- addon is only loaded on retail and forever
     timestampOffset = 1767225600, -- 	01/01/26 00:00:00 UTC
     currentDBVersion = 1,
     configVersion = 1,
-    -- newest wowutils_data envelope we read. the bridge writes 4 with an optional reserves block per
-    -- group, the ceiling sits one above so a bridge that bumps the envelope for something else still
-    -- has its reserves read
+    -- newest wowutils_data envelope we read, one above the bridge's 4 so a bump for something else keeps reserves
     dataSchemaVersion = 5,
     awardKeepTime = 30*24*60*60, -- soft reserve awards wait this long for the bridge or a results paste
     activeKeepTime = 12*60*60, -- a reserve list pick or a host broadcast stops counting after a raid night

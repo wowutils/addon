@@ -746,10 +746,8 @@ ns.mapping = {
       db.dungeonsUpdated = timestamp
       db.lastUpdateReceived = GetServerTime()
     end,
-    -- soft reserves. these come from the group, not the guild, the award and its undo aside. the parsers only read
-    -- the payload, who may send what is decided in reserves.lua. no configVersion/dbVersion guard:
-    -- reserves carry their own protocol version, so a bump for guild data never cuts reserves off
-    -- between addon versions
+    -- soft reserves: the parsers only read the payload, reserves.lua decides who may send what.
+    -- no configVersion/dbVersion guard, they carry their own protocol version
     [currentUsage.reservesActive] = function(configVersion, dbVersion, str, db, key, channel, sender) -- T
       if not ns.reserves or channel == "GUILD" then return end
       local code, fingerprint = strsplit("^", str, 2)
@@ -1391,10 +1389,7 @@ do
   for _, dataType in pairs(ns.mapping.reservesDataTypes) do
     isReservesData[dataType] = true
   end
-  ---True for the data types soft reserve messages carry. those only reach their parsers through their
-  ---own message types, with their size caps, never through the guild data paths
-  ---@param dataType string
-  ---@return boolean
+  -- only through their own message types and size caps, never the guild data paths
   function ns.mapping.IsReservesDataType(dataType)
     return isReservesData[dataType] == true
   end

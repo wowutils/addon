@@ -34,9 +34,7 @@ ns.communication = {
 }
 local charDB = ns.database.GetCurrentCharDB()
 local allCharsDB = ns.database.GetAllCharsDB()
--- soft reserve traffic is about the group we're in, not the guild, so it is the only thing sent and
--- accepted on group channels. 1.0.12 and older return on anything but GUILD at the top of this handler,
--- so they drop these silently. same header as every other message, the payload carries its own format
+-- soft reserves are the only traffic on group channels, 1.0.12 and older drop anything but GUILD
 local groupMessageTypes = {
   [ns.enums.addonMessagesTypes.reservesActive] = true,
   [ns.enums.addonMessagesTypes.reservesListShare] = true,
@@ -46,14 +44,12 @@ local groupMessageTypes = {
   [ns.enums.addonMessagesTypes.rollStart] = true,
   [ns.enums.addonMessagesTypes.rollChoice] = true,
 }
--- group messages sent as cbor, flagged as such in the header (the award and its undo flag it where they're sent)
+-- group types sent as cbor, the award and its undo flag it where they're sent
 local cborMessageTypes = {
   [ns.enums.addonMessagesTypes.reservesListShare] = true,
 }
--- an award and its undo go to the guild instead, so every guildmate's file carries them to the bridge.
--- 1.0.12 and older have no parser for their data types and drop them, with an error popup in debug mode. they
--- stay flagged as cbor: unflagged, 1.0.12 and older split them on "@" and could hand binary fragments to its own
--- parsers
+-- award and undo go to the guild, so every guildmate's file carries them to the bridge. still flagged
+-- as cbor: unflagged, 1.0.12 and older split them on "@" and hand binary fragments to their parsers
 local awardType = ns.enums.addonMessagesTypes.reservesAward
 local undoType = ns.enums.addonMessagesTypes.reservesAwardUndo
 -- the most each may carry, compressed then inflated. an undo is only an id and a time
@@ -62,15 +58,12 @@ local guildReservesCaps = {
   [undoType] = { payload = 256, data = 256 },
 }
 local groupDistributions = { RAID = true, PARTY = true, INSTANCE_CHAT = true }
--- base64 of a zlib'd list share is a few KB, anything far past that is dropped before it is inflated.
--- zlib tops out around 1000:1, so a crafted 16 KB payload can still inflate to roughly 12 MB once
--- before the second cap throws it away. accepted: one short allocation, never stored or parsed
+-- a list share is a few KB, a crafted payload inflates once at most before maxGroupData drops it
 local maxGroupPayload = 16*1024
 local maxGroupData = 64*1024
 ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, sender)
   if channel ~= "GUILD" then
-    -- group channels carry the soft reserve types only, everything else stays guild only. a client
-    -- without reserves (retail) has no use for them, so it doesn't even decompress them
+    -- group channels carry soft reserve types only, a client without reserves doesn't even decompress them
     if not (ns.reserves and groupDistributions[channel] and groupMessageTypes[msg:sub(1, 1)]) then return end
   end
   if UnitIsUnit("player", sender) then return end
@@ -95,7 +88,7 @@ ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, s
   end
   local caps = guildReservesCaps[msgType]
   if caps then
-    -- only the GUILD channel gets this far. a client without reserves (retail) doesn't decompress it
+    -- a client without reserves (retail) doesn't decompress it
     if not ns.reserves then return end
     if type(compressedData) ~= "string" or #compressedData > caps.payload then
       ns.Debug.print("dropping an oversized '%s' message from '%s' (#%s)", msgType, sender, compressedData and #compressedData or 0)
@@ -185,15 +178,7 @@ ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, s
     end
   end
 end
----A size checked soft reserve message to its parser in mapping.lua, only the data type its message type carries.
----@param msgType wowutils_enums_addonMessageTypes
----@param compressedData string
----@param maxData number
----@param configVersion number
----@param dbVersion number
----@param key string?
----@param channel string
----@param sender string
+-- only the data type its message type carries reaches the parser
 function private.dispatchReserves(msgType, compressedData, maxData, configVersion, dbVersion, key, channel, sender)
   local dataString = private.prepString(compressedData, false)
   if not dataString or #dataString > maxData then return end
@@ -468,8 +453,7 @@ local typePrio = { -- lower goes first
   [msgTypes.fullSynclistInformation] = 4,
   [msgTypes.itemCache] = 5,
   [msgTypes.craftingOrders] = 5,
-  -- the raid is waiting on these, they go ahead of guild syncs. the list share is the one big one,
-  -- it still outranks item and crafting caches
+  -- the raid is waiting on these, ahead of guild syncs
   [msgTypes.reservesActive] = 1,
   [msgTypes.reservesListRequest] = 1,
   [msgTypes.reservesVersionPing] = 1,
@@ -477,7 +461,7 @@ local typePrio = { -- lower goes first
   [msgTypes.rollStart] = 1,
   [msgTypes.rollChoice] = 1,
   [msgTypes.reservesListShare] = 2,
-  -- small and written once per item, ahead of the item and crafting caches that can queue for minutes
+  -- small, ahead of the item and crafting caches that can queue for minutes
   [msgTypes.reservesAward] = 2,
   [msgTypes.reservesAwardUndo] = 2,
 }
@@ -987,29 +971,19 @@ do
   end
 end
 
----Soft reserve messages to whichever group we're in. Same queue and prefix as everything else: the
----TEMP note in getCorrectPrefixForType still holds, a second prefix would be a second lane racing the
----first through ChatThrottleLib. typePrio puts these ahead of the guild syncs instead.
----@param addonMessagesType wowutils_enums_addonMessageTypes one of groupMessageTypes
----@param msgOrBuilder string|fun():string?
----@param opts wowutils_queueOpts?
+-- same prefix and queue as the rest, a second prefix would race the first through ChatThrottleLib
 function ns.communication.SendGroupMessage(addonMessagesType, msgOrBuilder, opts)
   assert(groupMessageTypes[addonMessagesType], "not a group message type")
   if not IsInGroup() then return end
   private.sendAddonMessage(addonMessagesType, msgOrBuilder, ns.enums.chatChannels.group, nil, cborMessageTypes[addonMessagesType] == true, opts)
 end
 
----One award to the guild. Keyed by the award id, so awards handed out together each go out.
----@param awardId string
----@param payload string built by ns.mapping.GetMsgData
+-- keyed by the award id, so awards handed out together each go out
 function ns.communication.SendAward(awardId, payload)
   if not IsInGuild() then return end
   private.sendAddonMessage(awardType, payload, ns.enums.chatChannels.guild, nil, true, { subKey = awardId })
 end
 
----An award's undo to the guild, keyed by the award id like the award.
----@param awardId string
----@param payload string built by ns.mapping.GetMsgData
 function ns.communication.SendAwardUndo(awardId, payload)
   if not IsInGuild() then return end
   private.sendAddonMessage(undoType, payload, ns.enums.chatChannels.guild, nil, true, { subKey = awardId })

@@ -10,7 +10,7 @@ local strsub, strfind, strchar, strbyte = string.sub, string.find, string.char, 
 ---@class wowutils_json
 ns.json = {}
 
--- pure lua, so it runs the same in the specs. null reads as nil, so an array holding a null gets a hole
+-- pure lua so the specs run it outside the game. null reads as nil
 do
   local escapes = { ['"'] = '"', ['\\'] = '\\', ['/'] = '/', b = '\b', f = '\f', n = '\n', r = '\r', t = '\t' }
   local maxDepth = 32
@@ -30,8 +30,6 @@ do
     return strchar(0xF0 + floor(n / 0x40000), 0x80 + floor(n / 0x1000) % 0x40, 0x80 + floor(n / 0x40) % 0x40, 0x80 + n % 0x40)
   end
 
-  ---@return string value
-  ---@return number nextPos
   local function decodeString(str, pos) -- pos sits on the opening quote
     local parts = {}
     local i = pos + 1
@@ -124,7 +122,6 @@ do
     return n, e + 1
   end
 
-  ---@param str string
   ---@return any? value
   ---@return string? err
   function ns.json.Decode(str)
@@ -194,8 +191,6 @@ do
     end
   end
 
-  ---@param value any
-  ---@return string
   function ns.json.Encode(value)
     local out = {}
     encodeValue(value, out)

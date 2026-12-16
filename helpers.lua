@@ -459,13 +459,7 @@ function ns.helpers.IsNewerAddonVersion(version1, version2)
   return _compare1.patch > _compare2.patch
 end
 
----One spelling for a character name, whatever shape it came in. A Forever character has a first name
----and a surname, and the client, chat, the site and typed reserves write that as "Name", "Name Surname"
----or "Name-Surname". The result is the same lowercase, "-" joined slug Forever_GetSlug builds, so it
----compares against droptimizerKeys and synclist slugs as is.
----note: lower() only folds ascii, a name starting with an accented capital keeps that letter as typed
----@param name string?
----@return string? slug nil for anything that isn't a non empty string
+-- the slug Forever_GetSlug builds, from "Name", "Name Surname" or "Name-Surname". lower() only folds ascii
 function ns.helpers.NormalizeCharacterName(name)
   if type(name) ~= "string" then return nil end
   local slug = name:gsub("^[%s%-]+", ""):gsub("[%s%-]+$", ""):gsub("[%s%-]+", "-"):lower()
@@ -473,11 +467,7 @@ function ns.helpers.NormalizeCharacterName(name)
   return slug
 end
 
----Same character, compared on slugs. A name with only a first name (typed by hand, or from an older
----source) matches any character with that first name, there is nothing else to tell them apart with.
----@param a string?
----@param b string?
----@return boolean
+-- a first name alone matches any character with that first name, nothing else tells them apart
 function ns.helpers.IsSameCharacterName(a, b)
   local slugA, slugB = ns.helpers.NormalizeCharacterName(a), ns.helpers.NormalizeCharacterName(b)
   if not (slugA and slugB) then return false end
@@ -497,11 +487,7 @@ function ns.helpers.Forever_FullName(unit)
   return ns.helpers.Forever_GetFullName(unit)
 end
 
----"name-surname", the first name alone when the client has no surname, nil for a unit it can't name.
----keys stored droptimizer data and goes on the wire, so a name keeps the slug it always had: spaces
----inside a name stay
----@param unit string?
----@return string?
+-- keys stored droptimizer data and goes on the wire, so spaces inside a name stay
 function ns.helpers.Forever_GetSlug(unit)
   local firstName, lastName = UnitName(unit or "player")
   if not firstName or firstName == UNKNOWNOBJECT then return nil end
@@ -509,9 +495,6 @@ function ns.helpers.Forever_GetSlug(unit)
   return (firstName .. "-" .. lastName):lower()
 end
 
----"Name Surname", the first name alone when the client has no surname, nil for a unit it can't name
----@param unit string?
----@return string?
 function ns.helpers.Forever_GetFullName(unit)
   local firstName, lastName = UnitName(unit or "player")
   if not firstName or firstName == UNKNOWNOBJECT then return nil end

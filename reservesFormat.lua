@@ -51,8 +51,7 @@ ns.reservesFormat = {
   listStringVersion = 1, -- newest WUL<n>: paste string we read
   windowLead = 2*60*60, -- a night's list becomes the default this long before the night starts
   windowLength = 8*60*60, -- 6 hours of raid plus 2 hours of grace, a raid night's window
-  -- lists arrive from strangers too (pastes, raid shares), so their size is bounded. a 40 player raid
-  -- with a few reserves each is a few KB of json, these leave plenty of room above that
+  -- lists arrive from strangers too (pastes, raid shares), so their size is bounded
   maxListBytes = 64*1024,
   maxEntries = 80,
   maxItemsPerEntry = 10,
@@ -61,8 +60,7 @@ ns.reservesFormat = {
   maxResultsBytes = 256*1024,
   maxAwards = 2000, -- awards held at once, past it the oldest heard award makes room
   maxHeardPerLootMaster = 200, -- heard awards kept per loot master, past it their oldest makes room
-  -- heard awards kept per sender the client named, past it their oldest makes room. the loot master in
-  -- an award's id is whatever the sender wrote, the sender's name is what the client vouches for
+  -- heard awards kept per sender the client named, the id's loot master is whatever the sender wrote
   maxHeardPerSender = 200,
   heardFutureSlack = 60*60, -- a heard award may be this far ahead of our clock, never more
   maxPresenceMembers = 120, -- a 40 player raid swapping people over a night stays well below it
@@ -71,11 +69,7 @@ ns.reservesFormat = {
 local private = {}
 
 --#region list
----text that ends up in raid chat and tooltips. "|" starts a chat escape sequence and a broken one can
----get a chat message rejected, so it goes, along with control characters
----@param value any
----@param maxLen number
----@return string?
+-- for raid chat and tooltips: a broken "|" escape gets a chat message rejected
 function private.cleanText(value, maxLen)
   if type(value) ~= "string" then return nil end
   local text = value:gsub("[%c|]", ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -87,16 +81,12 @@ function private.cleanText(value, maxLen)
   return text
 end
 
----@param value any
----@return number?
 function private.cleanInteger(value)
   value = tonumber(value)
   if not value or value % 1 ~= 0 or value < 0 then return nil end
   return value
 end
 
----@param value any
----@return string?
 function ns.reservesFormat.CleanCode(value)
   if type(value) ~= "string" then return nil end
   -- codes travel in addon message payloads and chat, so keep them to plain characters
@@ -104,8 +94,6 @@ function ns.reservesFormat.CleanCode(value)
   return value
 end
 
----@param value any
----@return string?
 function private.cleanClass(value)
   if type(value) ~= "string" or not value:match("^%u+$") then return nil end
   return value
@@ -113,26 +101,18 @@ end
 
 ns.reservesFormat.factionNames = { ALLIANCE = "Alliance", HORDE = "Horde" } -- the list's faction as players read it
 
----@param value any
----@return "ALLIANCE"|"HORDE"?
 function private.cleanFaction(value)
   return ns.reservesFormat.factionNames[value] and value or nil
 end
 
----The list's faction when it isn't the player's, for a note on import. Never a reason to refuse a list,
----a leader may paste it on an alt.
----@param list wowutils_reserveList
----@param playerFaction string? UnitFactionGroup("player"), "Alliance" or "Horde"
----@return string? faction as players read it
+-- never a reason to refuse a list, a leader may paste it on an alt
 function ns.reservesFormat.OtherFaction(list, playerFaction)
   if not list.faction or type(playerFaction) ~= "string" then return nil end
   if playerFaction:upper() == list.faction then return nil end
   return ns.reservesFormat.factionNames[list.faction]
 end
 
----Validates one list as it arrives (data.lua, a paste or a raid share) and keeps only what the format
----defines. Broken entries are dropped one by one instead of failing the whole list.
----@param raw any
+-- broken entries are dropped one by one instead of failing the whole list
 ---@return wowutils_reserveList? list
 ---@return string? err
 ---@return string? cut what the size limits dropped from an otherwise good list, for the log
@@ -197,9 +177,7 @@ function ns.reservesFormat.ParseList(raw)
   return list
 end
 
----The list as the format writes it, without what only our copy carries (source, receivedAt).
----@param list wowutils_reserveList
----@return table
+-- without what only our copy carries (source, receivedAt)
 function ns.reservesFormat.ToWire(list)
   local entries, hard = {}, {}
   for _, entry in ipairs(list.entries) do
@@ -227,21 +205,14 @@ function ns.reservesFormat.ToWire(list)
   }
 end
 
----The list as the host shares it with the raid. A hidden list goes without its entries: a raid message
----reaches everyone, and only the host sees other raiders' reserves. A raider asks for their own with "!sr".
----@param list wowutils_reserveList
----@return table
+-- a hidden list goes without its entries, a raider asks for their own with "!sr"
 function ns.reservesFormat.ShareWire(list)
   local wire = ns.reservesFormat.ToWire(list)
   if wire.hidden then wire.entries = {} end
   return wire
 end
 
----Short stamp of a list's content as the raid gets it. The host broadcasts it with the active code, so a
----raider who already holds the same copy doesn't ask for the list again. Not a security measure, anyone
----can compute it.
----@param list wowutils_reserveList
----@return string
+-- raiders already holding the same copy don't ask again. not a security measure, anyone can compute it
 function ns.reservesFormat.Fingerprint(list)
   local str = ns.json.Encode(ns.reservesFormat.ShareWire(list))
   local a, b = 1, 0 -- adler-32 style, in plain arithmetic since bit ops are 32 bit only
@@ -254,10 +225,7 @@ end
 
 ns.reservesFormat.pickerLabelLength = 16 -- the list picker is 280 px wide, the date and code have to fit beside it
 
----A list's line in the list picker, newest night first. A group's list leads with its label, the code
----stays at the end since it is how the host finds the list on the site.
----@param list wowutils_reserveList
----@return string
+-- a group's list leads with its label, the code stays last since the host finds the list by it
 function ns.reservesFormat.ListTitle(list)
   local label = private.cleanText(list.runLabel, ns.reservesFormat.pickerLabelLength)
   local when = list.startsAt and date("%a %d %b %H:%M", list.startsAt)
@@ -268,10 +236,7 @@ function ns.reservesFormat.ListTitle(list)
 end
 --#end region
 
---#region paste string
----Reads a WUL<n>: list string. A newer version is refused whole, an older addon can't know what changed.
----Needs C_EncodingUtil (base64 + zlib), only call it after load.
----@param str string?
+-- a newer version is refused whole. needs C_EncodingUtil, only call it after load
 ---@return wowutils_reserveList? list
 ---@return string? err shown to the player as is
 function ns.reservesFormat.DecodeListString(str)
@@ -301,27 +266,15 @@ function ns.reservesFormat.DecodeListString(str)
   return list, nil, cut
 end
 
----@param list wowutils_reserveList
----@return string
 function ns.reservesFormat.EncodeListString(list)
   local compressed = C_EncodingUtil.CompressString(ns.json.Encode(ns.reservesFormat.ToWire(list)), Enum.CompressionMethod.Zlib)
   return sformat("WUL%d:%s", ns.reservesFormat.listStringVersion, C_EncodingUtil.EncodeBase64(compressed))
 end
---#end region
 
---#region active list
 local raidCounts = setmetatable({}, { __mode = "k" }) -- list -> {roster, count}, a new list copy counts again
----The list whose night window covers now. A night that already started beats one that is only in its
----lead time, so back to back nights hand over at the second one's start. Lists of one night start
----together, one per group, so a tie goes to the list kept for the night, then to the one with the
----most reservers in our raid, then the lowest code.
----@param lists table<string, wowutils_reserveList>
----@param now number server time
----@param rosterNames string[]? everyone in the raid, nil leaves the tie to the code
----@param keptCode string? the list kept for the night, it wins a tie and nothing else
----@return string? code
+-- a started night beats an upcoming one. a tie goes to the kept list, then most reservers here, then the code
 function ns.reservesFormat.SelectDefaultCode(lists, now, rosterNames, keptCode)
-  -- reservers in the raid, only counted for lists that tie, and kept while the roster table is the same
+  -- kept while the roster table is the same
   local function countInRaid(code)
     if not rosterNames then return 0 end
     local list = lists[code]
@@ -336,7 +289,6 @@ function ns.reservesFormat.SelectDefaultCode(lists, now, rosterNames, keptCode)
     end
     return counted.count
   end
-  ---@return boolean
   local function winsTie(code, best)
     if code == keptCode or best == keptCode then return code == keptCode end
     local mine, theirs = countInRaid(code), countInRaid(best)
@@ -368,14 +320,7 @@ end
 ---@field at number server time of the pick or broadcast
 ---@field by string "self" for our own pick, else who broadcast it
 
----The host's pick (or, for everyone else, the host's broadcast) while it is fresh, else the default.
----The code can name a list we don't hold yet, the caller asks the host for it.
----@param active wowutils_reserveActive?
----@param lists table<string, wowutils_reserveList>
----@param now number server time
----@param rosterNames string[]? see SelectDefaultCode
----@param kept {code:string, at:number}? the list kept for the night, while fresh it wins a tie
----@return string? code
+-- the code can name a list we don't hold yet, the caller asks the host for it
 function ns.reservesFormat.ResolveActiveCode(active, lists, now, rosterNames, kept)
   if ns.reservesFormat.IsActiveFresh(active, now) then
     return active.code
@@ -383,20 +328,12 @@ function ns.reservesFormat.ResolveActiveCode(active, lists, now, rosterNames, ke
   return ns.reservesFormat.SelectDefaultCode(lists, now, rosterNames, ns.reservesFormat.IsActiveFresh(kept, now) and kept.code or nil)
 end
 
----Whether a pick or broadcast still counts, it stops after a raid night.
----@param active wowutils_reserveActive?
----@param now number server time
----@return boolean
 function ns.reservesFormat.IsActiveFresh(active, now)
   return active ~= nil and active.code ~= nil and now - (active.at or 0) <= ns.config.activeKeepTime
 end
---#end region
 
---#region lookups
 local itemIndexes = setmetatable({}, { __mode = "k" }) -- list -> itemId -> reservers, rebuilt per list copy
 
----@param list wowutils_reserveList
----@return table<number, {soft: {name:string, class:string?, bonus:number}[], hard: wowutils_reserveHard[]}>
 function private.getItemIndex(list)
   local index = itemIndexes[list]
   if index then return index end
@@ -424,8 +361,6 @@ function private.getItemIndex(list)
 end
 
 local emptyItem = { soft = {}, hard = {} }
----@param list wowutils_reserveList
----@param itemId number
 ---@return {name:string, class:string?, bonus:number}[] soft
 ---@return wowutils_reserveHard[] hard
 function ns.reservesFormat.GetItemReserves(list, itemId)
@@ -433,9 +368,6 @@ function ns.reservesFormat.GetItemReserves(list, itemId)
   return data.soft, data.hard
 end
 
----@param list wowutils_reserveList
----@param name string
----@param groupNames string[]? everyone in the group, see MatchesReserver. without it only the exact name counts
 ---@return {itemId:number, bonus:number}[] soft
 ---@return wowutils_reserveHard[] hard held for this character
 function ns.reservesFormat.GetNameReserves(list, name, groupNames)
@@ -455,11 +387,7 @@ function ns.reservesFormat.GetNameReserves(list, name, groupNames)
   return soft, hard
 end
 
----Raid members with no reserve on the list. Hard reserves held for someone don't count, they didn't pick those.
----A first name alone on the list counts only for the one member with that first name.
----@param list wowutils_reserveList
----@param rosterNames string[]
----@return string[]
+-- hard reserves held for someone don't count, they didn't pick those
 function ns.reservesFormat.FindMissing(list, rosterNames)
   local missing = {}
   for _, rosterName in ipairs(rosterNames) do
@@ -476,16 +404,9 @@ function ns.reservesFormat.FindMissing(list, rosterNames)
   end
   return missing
 end
---#end region
 
---#region chat text
 ns.reservesFormat.chatLineLength = 255 -- the server's limit for a chat message, item links count in full
 
----Packs parts into as few chat lines as fit, the first line starts with head.
----@param head string
----@param parts string[]
----@param maxLen number?
----@return string[]
 function ns.reservesFormat.PackChatLines(head, parts, maxLen)
   maxLen = maxLen or ns.reservesFormat.chatLineLength
   local lines = {}
@@ -508,18 +429,11 @@ function ns.reservesFormat.PackChatLines(head, parts, maxLen)
   return lines
 end
 
----@param bonus number?
----@return string
 local function bonusText(bonus)
   return (bonus and bonus > 0) and sformat(" +%d", bonus) or ""
 end
 
----The whisper answer to "!sr": what this raider reserved on the active list.
----@param list wowutils_reserveList?
----@param name string who asked
----@param itemText fun(itemId:number):string link or name for an item
----@param groupNames string[]? everyone in the group, see MatchesReserver
----@return string[] lines
+-- the whisper answer to "!sr"
 function ns.reservesFormat.BuildSrReply(list, name, itemText, groupNames)
   if not list then
     return { "No reserve list is active right now." }
@@ -540,14 +454,7 @@ end
 
 ns.reservesFormat.chatLabelLength = 24 -- a group's label in raid chat, short enough to keep an item and its reservers on one line
 
----Raid chat lines for a loot window: each reserved item once, with the reservers in the raid, and a
----hard reserve with whom it's held for and its note. Reservers elsewhere are only counted, a night
----split over two raids shouldn't make the leader work out who is hers. Hard reserves are always named,
----they are the host's own call.
----@param list wowutils_reserveList
----@param items {itemId:number, itemLink:string}[] in window order
----@param rosterNames string[]? everyone in the raid, see MatchesReserver. nil names every reserver
----@return string[] lines
+-- reservers outside the raid are only counted, a night split over two raids shouldn't need sorting out
 function ns.reservesFormat.BuildAnnounceLines(list, items, rosterNames)
   local lines = {}
   local seen = {}
@@ -576,8 +483,7 @@ function ns.reservesFormat.BuildAnnounceLines(list, items, rosterNames)
             away = away + 1
           end
         end
-        -- the count rides on the last name, so packing never strands it on a line of its own
-        -- with a hard reserve on the item it isn't up for main spec rolls
+        -- the count rides on the last name so packing never strands it. a hard reserve rules out MS rolls
         if #parts == 0 then
           parts[1] = sformat(#hard > 0 and "none here (%d not in raid)" or "none here (%d not in raid), roll MS", away)
         elseif away > 0 then
@@ -591,13 +497,8 @@ function ns.reservesFormat.BuildAnnounceLines(list, items, rosterNames)
   end
   return lines
 end
---#end region
 
---#region stores
----Drops awards older than the keep time. One without a time can't be placed in any night and goes too.
----@param awards table<string, wowutils_award>
----@param now number server time
----@return number removed
+-- one without a time can't be placed in any night and goes too
 function ns.reservesFormat.PruneAwards(awards, now)
   local threshold = now - ns.config.awardKeepTime
   local toDelete = {}
@@ -614,11 +515,7 @@ function ns.reservesFormat.PruneAwards(awards, now)
   return removed
 end
 
----Pasted and shared lists age out. Lists from the file are replaced on every import, so they only go
----when the file stops carrying them.
----@param lists table<string, wowutils_reserveList>
----@param now number server time
----@return number removed
+-- lists from the file only go when the file stops carrying them
 function ns.reservesFormat.PruneLists(lists, now)
   local threshold = now - ns.config.listKeepTime
   local toDelete = {}
@@ -635,10 +532,7 @@ function ns.reservesFormat.PruneLists(lists, now)
   return removed
 end
 
----Reads every group's reserves block from a wowutils_data envelope. The block is optional, a group
----without one simply reads as no lists. An envelope past dataSchemaVersion may have reshaped the
----block, so it is skipped.
----@param data table the whole GetFullData() table
+-- an envelope past dataSchemaVersion may have reshaped the block, so it is skipped
 ---@return wowutils_reserveList[]? lists nil when the envelope is newer than we know
 ---@return string[] problems one line per list that couldn't be read
 function ns.reservesFormat.ReadDataReserves(data)
@@ -665,23 +559,16 @@ function ns.reservesFormat.ReadDataReserves(data)
   end
   return lists, problems
 end
---#end region
 
 --#region rolls
--- the host's roll window. Only the host computes types, bonuses and order, from its own list and the
--- server's roll line. A raider's addon message can only pick a type, and every pick is at most what a
--- plain /roll would have counted as, so a forged message can't raise anyone.
+-- only the host classifies rolls and a raider's pick only lowers one, so a forged message can't raise anyone
 
----lower goes first: soft reserves, then main spec, then off spec
+-- lower goes first
 ns.reservesFormat.rollTypeRank = { SR = 1, MS = 2, OS = 3 }
----what the host's flip turns a roll into, round the three types
+-- the host's flip, round the three types
 ns.reservesFormat.rollTypeFlip = { SR = "MS", MS = "OS", OS = "SR" }
 
----Reads the client's roll line format (RANDOM_ROLL_RESULT, "%s rolls %d (%d-%d)" on English clients)
----into a matcher. A two part Forever name has a space in it, so the name is whatever stands before the
----format's own text, never a single word. Translations may reorder the arguments with "%1$s" tokens.
----@param template any the client's global string
----@return (fun(text:string):string?, number?, number?, number?)? matcher name, roll, low, high
+-- a Forever name has a space, so the name is everything before the format's text. translations may reorder
 function ns.reservesFormat.BuildRollMatcher(template)
   if type(template) ~= "string" or template == "" then return nil end
   local parts, order = { "^" }, {}
@@ -738,22 +625,11 @@ end
 ---@field flipped boolean? the host set the type by hand, nothing changes it after that
 ---@field at number GetTime()
 
----@param id string
----@param itemId number
----@param itemLink string
----@param now number GetTime()
----@param seconds number
----@return wowutils_rollSession
 function ns.reservesFormat.NewRollSession(id, itemId, itemLink, now, seconds)
   return { id = id, itemId = itemId, itemLink = itemLink, endsAt = now + seconds, rolls = {}, choices = {}, awarded = {} }
 end
 
----A hidden list as a raider sees it: their own reserves only, the hard reserves as they are. Results stay
----public, only who reserved what is the host's.
----@param list wowutils_reserveList
----@param name string the player
----@param groupNames string[]? see MatchesReserver
----@return wowutils_reserveList
+-- their own reserves only, results stay public
 function ns.reservesFormat.OwnReservesOnly(list, name, groupNames)
   local own = {}
   for key, value in pairs(list) do own[key] = value end
@@ -764,9 +640,6 @@ function ns.reservesFormat.OwnReservesOnly(list, name, groupNames)
   return own
 end
 
----@param entryName string
----@param rosterNames string[]? nil counts everyone as here
----@return boolean
 function private.inRoster(entryName, rosterNames)
   if not rosterNames then return true end
   for _, rosterName in ipairs(rosterNames) do
@@ -775,12 +648,7 @@ function private.inRoster(entryName, rosterNames)
   return false
 end
 
----Whether a list entry is this group member. A first name alone on either side counts only when exactly
----one member of the whole group has that first name, else it could be someone else's reserve.
----@param entryName string as the list has it
----@param name string the member as the group knows them
----@param groupNames string[]? everyone in the group
----@return boolean
+-- a first name alone counts only when exactly one group member has it
 function ns.reservesFormat.MatchesReserver(entryName, name, groupNames)
   local normalize = ns.helpers.NormalizeCharacterName
   local entrySlug, slug = normalize(entryName), normalize(name)
@@ -796,12 +664,7 @@ function ns.reservesFormat.MatchesReserver(entryName, name, groupNames)
   return count == 1
 end
 
----Whether a character reserved an item on the list, and their SR+ for it (the list's bonus). Two entries for
----one character count their best bonus.
----@param list wowutils_reserveList?
----@param itemId number
----@param name string
----@param groupNames string[]? everyone in the group, see MatchesReserver
+-- two entries for one character count their best bonus
 ---@return boolean reserved
 ---@return number bonus
 function ns.reservesFormat.ReserveBonus(list, itemId, name, groupNames)
@@ -816,35 +679,18 @@ function ns.reservesFormat.ReserveBonus(list, itemId, name, groupNames)
   return reserved, bonus
 end
 
----A 1-99 roll is OS, the server says so and no addon is needed. A 1-100 roll counts as SR for a
----reserver, else MS. A pick can only lower that: SR without a reserve is MS.
----@param reserved boolean
----@param choice "SR"|"MS"|"OS"|nil
----@param high number the roll's upper bound, 99 or 100
----@return "SR"|"MS"|"OS"
+-- 1-99 is OS, 1-100 is SR for a reserver else MS. a pick can only lower that
 function ns.reservesFormat.ClassifyRoll(reserved, choice, high)
   if high == 99 or choice == "OS" then return "OS" end
   if choice == "MS" then return "MS" end
   return reserved and "SR" or "MS"
 end
 
----@param roll wowutils_roll
----@param rollType "SR"|"MS"|"OS"
----@param bonus number
 function private.setRollType(roll, rollType, bonus)
   roll.rollType = rollType
   roll.bonus = rollType == "SR" and bonus or 0
 end
 
----Counts one roll line. The reason comes back for the log when it doesn't count.
----@param session wowutils_rollSession
----@param list wowutils_reserveList?
----@param name string as the group knows the roller
----@param roll number
----@param low number
----@param high number
----@param now number GetTime()
----@param groupNames string[]? everyone in the group, see MatchesReserver
 ---@return wowutils_roll? roll
 ---@return string? reason
 function ns.reservesFormat.AddRoll(session, list, name, roll, low, high, now, groupNames)
@@ -863,14 +709,7 @@ function ns.reservesFormat.AddRoll(session, list, name, roll, low, high, now, gr
   return entry
 end
 
----A raider's button pick. The first pick counts, and it reclassifies a roll that already arrived (the
----roll line often beats the addon message to the host) unless the host already flipped it.
----@param session wowutils_rollSession
----@param list wowutils_reserveList?
----@param name string
----@param choice any
----@param now number GetTime()
----@param groupNames string[]? everyone in the group, see MatchesReserver
+-- the first pick counts and reclassifies a roll already in, the roll line often beats the message
 ---@return boolean ok
 ---@return string? reason
 function ns.reservesFormat.SetChoice(session, list, name, choice, now, groupNames)
@@ -888,13 +727,7 @@ function ns.reservesFormat.SetChoice(session, list, name, choice, now, groupName
   return true
 end
 
----The host's flip: SR to MS to OS and round. SR takes the roller's bonus when they reserved the
----item, none otherwise.
----@param session wowutils_rollSession
----@param list wowutils_reserveList?
----@param slug string
----@param groupNames string[]? everyone in the group, see MatchesReserver
----@return wowutils_roll? roll
+-- SR takes the roller's bonus only when they reserved the item
 function ns.reservesFormat.FlipRoll(session, list, slug, groupNames)
   local roll = session.rolls[slug]
   if not roll then return nil end
@@ -904,17 +737,11 @@ function ns.reservesFormat.FlipRoll(session, list, slug, groupNames)
   return roll
 end
 
----@param roll wowutils_roll
----@return number
 function ns.reservesFormat.RollTotal(roll)
   return roll.roll + (roll.bonus or 0)
 end
 
----Every roll, best first: SR before MS before OS, then the total with SR+, then the name. With +1s
----given, main spec rolls go fewest +1s first and the roll decides a tie.
----@param session wowutils_rollSession
----@param plusOnes table<string, number>? slug -> +1s, see CountPlusOnes
----@return (wowutils_roll|{slug:string})[]
+-- SR, MS, OS, then the total with SR+. with +1s given, main spec goes fewest +1s first
 function ns.reservesFormat.SortedRolls(session, plusOnes)
   local rolls = {}
   for slug, roll in pairs(session.rolls) do
@@ -935,9 +762,7 @@ function ns.reservesFormat.SortedRolls(session, plusOnes)
   return rolls
 end
 
----"SR 87 +20" for chat and the roll window
----@param roll wowutils_roll
----@return string
+-- "SR 87 +20"
 function ns.reservesFormat.RollText(roll)
   return sformat("%s %d%s", roll.rollType, roll.roll, bonusText(roll.bonus))
 end
@@ -948,11 +773,7 @@ end
 local awardIdPattern = "^(Player%-%w+%-%w+):(%d+):(%d+):(%d+)$"
 local itemLinkPattern = "^|c[^|]+|Hitem:(%d+)[^|]*|h%[[^|]*%]|h|r$"
 
----An item link as the client builds one, for this item. Anything else (other escapes, another item)
----is refused, award links are shown in our window and pasted on the site.
----@param link any
----@param itemId number
----@return string?
+-- only a link the client builds for this item, award links show in our window and on the site
 function ns.reservesFormat.CleanItemLink(link, itemId)
   if type(link) ~= "string" or #link > 255 then return nil end
   local linkItemId = tonumber(link:match(itemLinkPattern))
@@ -960,13 +781,7 @@ function ns.reservesFormat.CleanItemLink(link, itemId)
   return link
 end
 
----The next free id for an award: the loot master's GUID, the server time, the item and a counter,
----so two copies of one item handed out in the same second stay two awards.
----@param awards table<string, wowutils_award>
----@param lootMasterGuid string
----@param at number server time
----@param itemId number
----@return string
+-- the counter keeps two copies of one item given in the same second apart
 function ns.reservesFormat.NewAwardId(awards, lootMasterGuid, at, itemId)
   local counter = 1
   while awards[sformat("%s:%d:%d:%d", lootMasterGuid, at, itemId, counter)] do
@@ -975,8 +790,6 @@ function ns.reservesFormat.NewAwardId(awards, lootMasterGuid, at, itemId)
   return sformat("%s:%d:%d:%d", lootMasterGuid, at, itemId, counter)
 end
 
----Checks an award from a guild broadcast or a results string and keeps only what the format defines.
----@param raw any
 ---@return wowutils_award? award
 ---@return string? err
 function ns.reservesFormat.ParseAward(raw)
@@ -1019,9 +832,7 @@ function ns.reservesFormat.ParseAward(raw)
   }
 end
 
----a server time: a positive integer, anything else reads as absent
----@param value any
----@return number?
+-- a positive integer, anything else reads as absent
 function private.cleanTime(value)
   if type(value) ~= "number" then return nil end
   value = private.cleanInteger(value)
@@ -1029,9 +840,6 @@ function private.cleanTime(value)
   return value
 end
 
----The award as the format writes it, without anything else a stored copy might carry.
----@param award wowutils_award
----@return table
 function ns.reservesFormat.AwardToWire(award)
   return {
     id = award.id,
@@ -1047,23 +855,13 @@ function ns.reservesFormat.AwardToWire(award)
   }
 end
 
----Stores one of our own awards by id. Our own always go in, the size cap only evicts heard ones.
----@param awards table<string, wowutils_award>
----@param award wowutils_award
----@return boolean stored
+-- our own always go in, the caps only evict heard ones
 function ns.reservesFormat.StoreAward(awards, award)
   if awards[award.id] then return false end
   awards[award.id] = award
   return true
 end
 
----the oldest heard award the filter takes, skipping ids already making room
----@param awards table<string, wowutils_award>
----@param skip table<string, boolean>
----@param takes (fun(id:string, award:wowutils_award):boolean)?
----@return string? id
----@return number? at its time
----@return number count heard awards counted
 function private.oldestHeard(awards, skip, takes)
   local oldestId, oldestAt, count = nil, nil, 0
   for id, award in pairs(awards) do
@@ -1078,16 +876,7 @@ function private.oldestHeard(awards, skip, takes)
   return oldestId, oldestAt, count
 end
 
----Stores an award a guildmate broadcast, once per id. heardFrom is the sender the game
----client vouched for, which the bridge uploads so the server can check the loot master. Awards from
----outside the 30 day window or from the future are refused. Past the sender's cap, the loot master's
----cap or the log's cap, the oldest heard award in that cap makes room, and only for a newer award: an
----award older than every one kept there is refused. Our own awards are never evicted. A refusal
----changes nothing.
----@param awards table<string, wowutils_award>
----@param award wowutils_award as ParseAward returns it
----@param heardFrom string the sender's slug
----@param now number server time
+-- once per id, refused outside 30 days or from the future. past a cap the oldest heard award makes room, never our own
 ---@return boolean stored
 ---@return string? reason why not
 ---@return string? evicted ids of the awards that made room, comma separated
@@ -1102,8 +891,6 @@ function ns.reservesFormat.StoreHeardAward(awards, award, heardFrom, now)
   end
   local prefix = award.id:match("^(.-):") .. ":"
   local skip, evicted = {}, {}
-  ---makes room in one cap when it's full, by its oldest award
-  ---@return string? reason why not
   local function makeRoom(cap, what, takes)
     local id, at, count = private.oldestHeard(awards, skip, takes)
     if count < cap or not id then return nil end
@@ -1133,13 +920,7 @@ function ns.reservesFormat.StoreHeardAward(awards, award, heardFrom, now)
   return true, nil, #evicted > 0 and table.concat(evicted, ", ") or nil
 end
 
----Our own awards of one list, oldest first. a results string carries only the host's own awards.
----Without a code: our awards made with no list active since a time.
----@param awards table<string, wowutils_award>
----@param ownGuid string our GUID, award ids start with it
----@param listCode string?
----@param since number? server time, only for listCode nil
----@return wowutils_award[]
+-- without a code: our awards made with no list active since a time
 function ns.reservesFormat.SelectAwards(awards, ownGuid, listCode, since)
   local selected = {}
   local prefix = ownGuid .. ":"
@@ -1156,11 +937,7 @@ function ns.reservesFormat.SelectAwards(awards, ownGuid, listCode, since)
   return selected
 end
 
----+1s: the main spec awards each winner has on one list, heard ones included. SR, OS, free
----and taken back awards don't count, and without a list nobody has any.
----@param awards table<string, wowutils_award>
----@param listCode string?
----@return table<string, number> slug -> count
+-- heard ones count too, SR, OS, free and taken back ones don't
 function ns.reservesFormat.CountPlusOnes(awards, listCode)
   local counts = {}
   if not listCode then return counts end
@@ -1173,18 +950,12 @@ function ns.reservesFormat.CountPlusOnes(awards, listCode)
   return counts
 end
 
----the time an award id was written with
----@param id any
----@return number?
 function private.awardTime(id)
   if type(id) ~= "string" then return nil end
   local _, at = id:match(awardIdPattern)
   return tonumber(at)
 end
 
----Checks an undo from a guild broadcast: the award's id and when it was taken back, never before the
----award itself.
----@param raw any
 ---@return {id:string, undone:number}? undo
 ---@return string? err
 function ns.reservesFormat.ParseAwardUndo(raw)
@@ -1198,12 +969,7 @@ function ns.reservesFormat.ParseAwardUndo(raw)
   return { id = id, undone = undone }
 end
 
----Applies an undo the award's loot master sent. One for an award we don't hold yet is kept, so the
----award lands undone when it arrives. An undo is final: a second one changes nothing.
----@param awards table<string, wowutils_award>
----@param pending table<string, number> award id -> undone, the undos still waiting for their award
----@param undo {id:string, undone:number} as ParseAwardUndo returns it
----@param now number server time
+-- one for an award we don't hold yet is kept, so the award lands undone. an undo is final
 ---@return boolean changed
 ---@return string reason "applied", "kept" or why not
 function ns.reservesFormat.ApplyUndo(awards, pending, undo, now)
@@ -1238,10 +1004,6 @@ function ns.reservesFormat.ApplyUndo(awards, pending, undo, now)
   return true, "kept"
 end
 
----A heard award that was taken back before it reached us lands undone.
----@param pending table<string, number>
----@param award wowutils_award just stored
----@return boolean undone
 function ns.reservesFormat.ApplyPendingUndo(pending, award)
   local undone = pending[award.id]
   if not undone then return false end
@@ -1250,10 +1012,7 @@ function ns.reservesFormat.ApplyPendingUndo(pending, award)
   return true
 end
 
----Kept undos go with the awards they wait for, after the same 30 days.
----@param pending table<string, number>
----@param now number server time
----@return number removed
+-- kept undos go after the same 30 days as their awards
 function ns.reservesFormat.PruneUndos(pending, now)
   local threshold = now - ns.config.awardKeepTime
   local toDelete = {}
@@ -1272,7 +1031,6 @@ function ns.reservesFormat.PruneUndos(pending, now)
 end
 --#end region
 
---#region auto assign
 -- auto assign: the master looter's rules hand items straight to someone, with no roll
 
 ---@class wowutils_autoAssignRule
@@ -1282,14 +1040,11 @@ end
 ---@field target string "Name Surname", or "self" for whoever runs the rules
 
 ns.reservesFormat.maxAutoAssignRules = 20
--- lists carry no quality floor of their own. epics are what raids reserve, a reserved item below that is
--- kept back by its reserve
+-- lists carry no quality floor, a reserved item below epic is kept back by its reserve
 ns.reservesFormat.minReserveQuality = 4
 -- with no list active, a quality rule above uncommon never gives: raid loot handed out by mistake
 ns.reservesFormat.maxQualityWithoutList = 2
 
----Checks a rule as the options window hands it in, keeping only what a rule defines.
----@param raw any
 ---@return wowutils_autoAssignRule? rule
 ---@return string? err for the player
 function ns.reservesFormat.ParseAutoAssignRule(raw)
@@ -1308,12 +1063,7 @@ function ns.reservesFormat.ParseAutoAssignRule(raw)
   return nil, "A rule matches a quality or an item."
 end
 
----The rule an item in the loot window goes out by. An item rule wins over a quality rule. A reason comes
----back when a rule matched but the item is kept back.
----@param rules wowutils_autoAssignRule[]
----@param itemId number
----@param quality number? as the loot window reads it
----@param list wowutils_reserveList? the active list
+-- an item rule wins over a quality rule. a reason comes back when a match is kept back
 ---@return wowutils_autoAssignRule? rule
 ---@return string? reason why a matching item is kept back
 function ns.reservesFormat.MatchAutoAssign(rules, itemId, quality, list)
@@ -1339,20 +1089,13 @@ function ns.reservesFormat.MatchAutoAssign(rules, itemId, quality, list)
   end
   return rule
 end
---#end region
 
---#region presence
 ---@class wowutils_presence
 ---@field members string[] "Name Surname"
 ---@field first number server time
 ---@field last number server time
 
----Adds the raid members seen now to the list's presence record: a union, nobody is ever taken off.
----@param presence table<string, wowutils_presence>
----@param listCode string
----@param names string[]
----@param now number server time
----@return wowutils_presence
+-- a union, nobody is ever taken off
 function ns.reservesFormat.AddPresence(presence, listCode, names, now)
   local record = presence[listCode]
   if type(record) ~= "table" or type(record.members) ~= "table" then
@@ -1375,10 +1118,7 @@ function ns.reservesFormat.AddPresence(presence, listCode, names, now)
   return record
 end
 
----Presence goes with the awards it backs, after the same 30 days.
----@param presence table<string, wowutils_presence>
----@param now number server time
----@return number removed
+-- presence goes with the awards it backs, after the same 30 days
 function ns.reservesFormat.PrunePresence(presence, now)
   local threshold = now - ns.config.awardKeepTime
   local toDelete = {}
@@ -1394,14 +1134,8 @@ function ns.reservesFormat.PrunePresence(presence, now)
   end
   return removed
 end
---#end region
 
 --#region results string
----The results of one list as the results string writes them.
----@param awards wowutils_award[] already selected, see SelectAwards
----@param listCode string?
----@param presence wowutils_presence?
----@return table
 function ns.reservesFormat.BuildResults(awards, listCode, presence)
   local wire = {}
   for _, award in ipairs(awards) do
@@ -1415,16 +1149,13 @@ function ns.reservesFormat.BuildResults(awards, listCode, presence)
   return { v = ns.reservesFormat.resultsStringVersion, listCode = listCode, awards = wire, present = present }
 end
 
----Needs C_EncodingUtil, only call it after load.
----@param results table see BuildResults
----@return string
+-- needs C_EncodingUtil, only call it after load
 function ns.reservesFormat.EncodeResultsString(results)
   local compressed = C_EncodingUtil.CompressString(ns.json.Encode(results), Enum.CompressionMethod.Zlib)
   return sformat("WUR%d:%s", ns.reservesFormat.resultsStringVersion, C_EncodingUtil.EncodeBase64(compressed))
 end
 
----Reads a WUR<n>: results string. A newer version is refused whole.
----@param str string?
+-- a newer version is refused whole
 ---@return {v:number, listCode:string?, awards:wowutils_award[], present:string[]?}? results
 ---@return string? err
 function ns.reservesFormat.DecodeResultsString(str)
@@ -1465,14 +1196,10 @@ function ns.reservesFormat.DecodeResultsString(str)
 end
 --#end region
 
---#region version check
--- bumped when the raid messages change shape, 1.0.12 and older never answer at all. kept apart from
--- ns.config.configVersion: bumping that one prunes guild data and forces a reimport
+-- raid message shape, 1.0.12 and older never answer. kept apart from configVersion,
+-- bumping that one prunes guild data and forces a reimport
 ns.reservesFormat.protocolVersion = 1
 
----@param rosterNames string[]
----@param replies table<string, {version:string, protocol:number}> keyed by slug
----@return {name:string, status:"ok"|"old"|"none", version:string?}[] sorted, problems first
 function ns.reservesFormat.SummarizeVersions(rosterNames, replies)
   local rows = {}
   for _, name in ipairs(rosterNames) do
@@ -1490,4 +1217,3 @@ function ns.reservesFormat.SummarizeVersions(rosterNames, replies)
   end)
   return rows
 end
---#end region

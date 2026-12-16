@@ -17,43 +17,37 @@ local private = {}
 ns.reserves.rolls.defaultSeconds = 20
 local minSeconds, maxSeconds = 5, 120
 
----the host's open (or last) roll
+-- the host's open (or last) roll
 ---@type wowutils_rollSession?
 local session
----the roll the host offered us, as a raider
+-- the roll the host offered us, as a raider
 ---@type {id:string, itemId:number, itemLink:string, endsAt:number, reserved:boolean, picked:string?}?
 local offered
----the open loot window, for starting rolls from it and the master loot give
+-- the open loot window
 ---@type {itemId:number, itemLink:string, slot:number?, quality:number?}[]
 local lootItems = {}
----loot slots of the open window we already gave, a give can land before the slot reads empty
+-- a give can land before the slot reads empty
 ---@type table<number, boolean>
 local givenSlots = {}
----loot sources the roll window already came up for this session
+-- loot sources the roll window already came up for
 local shownForSource = {}
 local rollCounter = 0
 
----@return wowutils_rollSession?
 function ns.reserves.rolls.GetSession() return session end
 function ns.reserves.rolls.GetOffered() return offered end
 function ns.reserves.rolls.GetLootItems() return lootItems end
----@return table<number, boolean>
 function ns.reserves.rolls.GetGivenSlots() return givenSlots end
 
 function private.refresh()
   if ns.gui and ns.gui.OnRollChanged then ns.gui:OnRollChanged() end
 end
 
----@param seconds any
----@return number
 function private.clampSeconds(seconds)
   seconds = math.floor(tonumber(seconds) or ns.reserves.rolls.defaultSeconds)
   return math.max(minSeconds, math.min(maxSeconds, seconds))
 end
 
---#region roll lines
 local matcher
----@return (fun(text:string):string?, number?, number?, number?)?
 function private.getMatcher()
   if matcher == nil then
     matcher = ns.reservesFormat.BuildRollMatcher(_G.RANDOM_ROLL_RESULT) or false
@@ -66,12 +60,7 @@ function private.getMatcher()
   return matcher or nil
 end
 
----The group member a name means, as the group knows them: an exact name, or a first name only one
----member has. Anything less certain is refused, these names decide who gets loot. Alone only we count,
----that is how the window is tried out without a raid.
----@param name string
----@return string? name
----@return string? unit
+-- an exact name or a first name only one member has, nothing looser: these names decide who gets loot
 function private.member(name)
   if not IsInGroup() then
     if ns.helpers.IsSameCharacterName(name, ns.me.name) then return ns.me.name, "player" end
@@ -83,9 +72,7 @@ function private.member(name)
   return full, unit
 end
 
----Roll lines, the server's own: 1-99 is OS, 1-100 is SR for a reserver, else MS. Registered only while
----a roll counts.
----@param text any
+-- the server's own roll lines, registered only while a roll counts
 function ns.reserves.rolls.CHAT_MSG_SYSTEM(text)
   if not session then return end
   if issecretvalue(text) then
@@ -110,19 +97,13 @@ function ns.reserves.rolls.CHAT_MSG_SYSTEM(text)
   ns.reserves.LogOnce("rollCounted", "first roll counted: '%s' %s", member, ns.reservesFormat.RollText(entry))
   private.refresh()
 end
---#end region
 
---#region host
----Adds the group to the active list's presence record.
 function private.recordPresence()
   local code = ns.reserves.GetActiveCode()
   if not code then return end
   ns.reservesFormat.AddPresence(WowUtilsDB.localData.presence, code, ns.reserves.RosterNames(), GetServerTime())
 end
 
----Opens a roll for an item, for the raid's buttons and /roll.
----@param itemLink string
----@param seconds number?
 ---@return boolean ok
 ---@return string? message why not, for the player
 function ns.reserves.rolls.StartRoll(itemLink, seconds)
@@ -156,9 +137,7 @@ function ns.reserves.rolls.StartRoll(itemLink, seconds)
   return true
 end
 
----Closes a roll once picks still in flight have had their grace: the order is final from then on, and
----only then can the host give.
----@param thisSession wowutils_rollSession
+-- picks still in flight get their grace, after that the order is final and the host can give
 function private.scheduleClose(thisSession)
   C_Timer.After(math.max(0, thisSession.endsAt - GetTime()) + ns.config.rollChoiceGrace, function()
     if session == thisSession then private.closeRoll() end
@@ -179,7 +158,7 @@ function private.closeRoll()
   private.refresh()
 end
 
----Stops counting rolls now, the roll closes after the grace.
+-- rolls stop counting now, the roll closes after the grace
 function ns.reserves.rolls.EndRoll()
   if not session or session.closed or GetTime() >= session.endsAt then return end
   session.endsAt = GetTime()
@@ -187,15 +166,11 @@ function ns.reserves.rolls.EndRoll()
   private.refresh()
 end
 
----Main spec awards per winner on a list, the +1s.
----@param listCode string?
----@return table<string, number> slug -> count
 function ns.reserves.rolls.PlusOnes(listCode)
   return ns.reservesFormat.CountPlusOnes(WowUtilsDB.localData.awards, listCode)
 end
 
----The open roll's rolls, best first, and the +1s on the active list. Main spec goes fewest +1s first
----when the host turned that on.
+-- main spec goes fewest +1s first when the host turned that on
 ---@return (wowutils_roll|{slug:string})[] sorted
 ---@return table<string, number> plusOnes slug -> count
 function ns.reserves.rolls.SortedRolls()
@@ -204,22 +179,17 @@ function ns.reserves.rolls.SortedRolls()
   return ns.reservesFormat.SortedRolls(session, WowUtilsDB.options.plusOnes.orderMainSpec and plusOnes or nil), plusOnes
 end
 
----@return boolean
 function ns.reserves.rolls.CanGive()
   return session ~= nil and session.closed == true
 end
 
----Whether the open roll's item went to a roller. An award taken back gives it back to the roll.
----@param slug string
----@return boolean
+-- an award taken back gives the item back to the roll
 function ns.reserves.rolls.IsGiven(slug)
   local id = session and session.awarded[slug]
   local award = id and WowUtilsDB.localData.awards[id]
   return award ~= nil and not award.undone
 end
 
----The host's flip on one roll: SR to MS to OS and round.
----@param slug string
 function ns.reserves.rolls.FlipRoll(slug)
   if not session then return end
   local roll = ns.reservesFormat.FlipRoll(session, ns.reserves.GetActiveList(), slug, ns.reserves.RosterNames())
@@ -243,9 +213,7 @@ ns.reserves.RegisterGroupHandler(types.rollChoice, function(data, sender)
   end
   private.refresh()
 end)
---#end region
 
---#region raider
 ns.reserves.RegisterGroupHandler(types.rollStart, function(data, sender)
   if ns.reserves.IsHost() then return end
   if not ns.reserves.IsHostSender(sender) then
@@ -263,10 +231,7 @@ ns.reserves.RegisterGroupHandler(types.rollStart, function(data, sender)
   if ns.gui and ns.gui.ShowRaiderRoll then ns.gui:ShowRaiderRoll() end
 end)
 
----A raider's button, the same server roll /roll does: SR and MS roll 1-100, OS rolls 1-99. MS tells the
----host, whatever our copy of the list says: the host's copy decides whether a 1-100 roll is SR, and it
----may have a reserve ours lacks.
----@param choice "SR"|"MS"|"OS"
+-- MS tells the host whatever our list says, the host's copy decides SR and may hold a reserve ours lacks
 ---@return boolean ok
 ---@return string? message why not, for the player
 function ns.reserves.rolls.Pick(choice)
@@ -286,19 +251,14 @@ function ns.reserves.rolls.Pick(choice)
   RandomRoll(1, choice == "OS" and 99 or 100)
   return true
 end
---#end region
 
---#region awards
----@return number?
 function private.instanceId()
   local _, instanceType, _, _, _, _, _, instanceId = GetInstanceInfo()
   if instanceType == "none" or type(instanceId) ~= "number" or instanceId <= 0 then return nil end
   return instanceId
 end
 
----The loot slot still holding the item, read live and skipping slots we already gave.
----@param itemId number
----@return number?
+-- read live, skipping slots we already gave
 function private.lootSlotFor(itemId)
   for _, item in ipairs(lootItems) do
     if item.slot and item.itemId == itemId and not givenSlots[item.slot] then
@@ -309,16 +269,7 @@ function private.lootSlotFor(itemId)
   return nil
 end
 
----Under master loot, hands the item to the winner from the open loot window. Every candidate is
----resolved to a group unit the way roll lines are, and only the candidate who is the winner's unit gets
----it. Anything ambiguous is refused, the host hands it over by hand. Without master loot the loot
----method or a trade hands it over.
----@param itemId number
----@param itemLink string
----@param winner string
----@param winnerUnit string?
----@return boolean given
----@return string? message for the host when they have to hand it over themselves
+-- master loot: only the candidate resolving to the winner's unit gets it, anything ambiguous goes by hand
 function private.giveMasterLoot(itemId, itemLink, winner, winnerUnit)
   local ml = ns.reserves.MasterLooterUnit()
   if not ml then
@@ -355,15 +306,6 @@ function private.giveMasterLoot(itemId, itemLink, winner, winnerUnit)
   return true
 end
 
----Writes one award to the log and tells the guild.
----@param winner string
----@param rollType "SR"|"MS"|"OS"|"FREE"
----@param roll number?
----@param itemId number
----@param itemLink string
----@param autoAssigned boolean?
----@return wowutils_award?
----@return string? message for the host
 function private.writeAward(winner, rollType, roll, itemId, itemLink, autoAssigned)
   local awards = WowUtilsDB.localData.awards
   local at = GetServerTime()
@@ -392,16 +334,6 @@ function private.writeAward(winner, rollType, roll, itemId, itemLink, autoAssign
   return award
 end
 
----Writes one award, tells the guild and the raid, and hands the item over under master loot.
----@param winner string
----@param winnerUnit string?
----@param rollType "SR"|"MS"|"OS"|"FREE"
----@param roll number?
----@param itemId number
----@param itemLink string
----@param bonus number?
----@return wowutils_award?
----@return string? message for the host
 function private.award(winner, winnerUnit, rollType, roll, itemId, itemLink, bonus)
   -- the winner's +1s before this award, the raid sees them with the result
   local plusOnes = rollType ~= "FREE" and ns.reserves.rolls.PlusOnes(ns.reserves.GetActiveCode())[ns.helpers.NormalizeCharacterName(winner)] or 0
@@ -413,8 +345,6 @@ function private.award(winner, winnerUnit, rollType, roll, itemId, itemLink, bon
   return award, message
 end
 
----Awards the closed roll's item to one roller.
----@param slug string
 ---@return wowutils_award?
 ---@return string? message for the host
 function ns.reserves.rolls.AwardRoll(slug)
@@ -428,9 +358,6 @@ function ns.reserves.rolls.AwardRoll(slug)
   return award, message
 end
 
----An award without a roll (FREE).
----@param winner string?
----@param itemLink string? the last roll's item when nil
 ---@return boolean ok
 ---@return string? message for the host
 function ns.reserves.rolls.AwardFree(winner, itemLink)
@@ -452,14 +379,7 @@ function ns.reserves.rolls.AwardFree(winner, itemLink)
   return true, message
 end
 
----Whether a guild message about an award comes from the award's own loot master: the id starts with
----the loot master's GUID, which has to be the sender's own. the header can be written by anyone, so the
----client's name for that GUID is checked too when it knows it.
----@param id string the award id
----@param sender string as CHAT_MSG_ADDON names them
----@param sourceId string? the partial GUID the message header names
----@param what string "an award" or "an undo", for the log
----@return boolean
+-- the id's GUID must be the sender's own, and the client's name for it is checked when known
 function private.fromLootMaster(id, sender, sourceId, what)
   local guid = id:match("^(.-):")
   if not sourceId or guid ~= ns.mapping.ConvertPartialGuidToGuid(sourceId) then
@@ -479,11 +399,7 @@ function private.fromLootMaster(id, sender, sourceId, what)
   return true
 end
 
----Stores an award a guildmate's host broadcast, once per id, with the sender the game client named as
----heardFrom.
----@param raw table the award as its parser read it
----@param sender string as CHAT_MSG_ADDON names them
----@param sourceId string? the partial GUID the message header names
+-- once per id, heardFrom is the sender the game client named
 function ns.reserves.OnGuildAward(raw, sender, sourceId)
   local award, err = ns.reservesFormat.ParseAward(raw)
   if not award then
@@ -502,10 +418,7 @@ function ns.reserves.OnGuildAward(raw, sender, sourceId)
   end
 end
 
----Takes back one of our own awards: it stays in the log marked undone, so the bridge and a results
----paste take it back on the site too, and the guild hears it. An undo is final, giving the item again
----writes a new award.
----@param awardId string
+-- the award stays marked undone so the site takes it back too. final, giving again writes a new award
 ---@return boolean ok
 ---@return string message for the host
 function ns.reserves.rolls.UndoAward(awardId)
@@ -525,10 +438,7 @@ function ns.reserves.rolls.UndoAward(awardId)
   return true, line
 end
 
----Our own awards on a list, newest first, undone ones included. Without a code: those made with no
----list active in the last 12 hours, as the results string takes them.
----@param code string?
----@return wowutils_award[]
+-- newest first, undone included. without a code: those made with no list in the last 12 hours
 function ns.reserves.rolls.OwnAwards(code)
   local awards = ns.reservesFormat.SelectAwards(WowUtilsDB.localData.awards, ns.me.guid, code, GetServerTime() - ns.config.activeKeepTime)
   local newestFirst = {}
@@ -538,7 +448,6 @@ function ns.reserves.rolls.OwnAwards(code)
   return newestFirst
 end
 
----"/wu sr undo" takes back our last award, whichever list it was on.
 function ns.reserves.rolls.UndoCommand()
   local last
   local prefix = ns.me.guid .. ":"
@@ -556,10 +465,7 @@ function ns.reserves.rolls.UndoCommand()
   ns.print(message)
 end
 
----Applies an undo a guildmate's host broadcast, only from the award's own loot master.
----@param raw table the undo as its parser read it
----@param sender string as CHAT_MSG_ADDON names them
----@param sourceId string? the partial GUID the message header names
+-- only from the award's own loot master
 function ns.reserves.OnGuildAwardUndo(raw, sender, sourceId)
   local undo, err = ns.reservesFormat.ParseAwardUndo(raw)
   if not undo then
@@ -580,22 +486,17 @@ function ns.reserves.OnGuildAwardUndo(raw, sender, sourceId)
     ns.reserves.LogOnce("undoRefused:" .. sender .. ":" .. (reason:gsub(",? its time %-?%d+$", "")), "an undo from '%s' wasn't applied: %s", sender, reason)
   end
 end
---#end region
 
---#region auto assign
----the roll window's line about the last loot window the rules gave from, shown once per id
+-- the roll window's line about the last auto assign, shown once per id
 ---@type {id:number, text:string}?
 local autoAssignNote
 local autoAssignCounter = 0
 
----@return {id:number, text:string}?
 function ns.reserves.rolls.GetAutoAssignNote() return autoAssignNote end
 
----@return wowutils_autoAssignRule[]
 function ns.reserves.rolls.GetAutoAssignRules() return WowUtilsDB.options.autoAssign.rules end
 
----Adds a rule from the options window. Our own name becomes "self", so the rule follows us to an alt.
----@param raw table
+-- our own name becomes "self", so the rule follows us to an alt
 ---@return boolean ok
 ---@return string? message for the player
 function ns.reserves.rolls.AddAutoAssignRule(raw)
@@ -617,15 +518,11 @@ function ns.reserves.rolls.AddAutoAssignRule(raw)
   return true
 end
 
----@param index number
 function ns.reserves.rolls.RemoveAutoAssignRule(index)
   table.remove(WowUtilsDB.options.autoAssign.rules, index)
 end
 
----Hands one item to its rule's target and writes the free award, only once the give went out.
----@param item {itemId:number, itemLink:string}
----@param rule wowutils_autoAssignRule
----@return boolean given
+-- the free award is written only once the give went out
 function private.autoGive(item, rule)
   local member, unit = private.member(rule.target == "self" and ns.me.name or rule.target)
   if not member then
@@ -641,7 +538,6 @@ function private.autoGive(item, rule)
   return true
 end
 
----Under master loot, the master looter's rules hand matching items out as the loot window opens.
 function private.autoAssign()
   local options = WowUtilsDB.options.autoAssign
   if not options.enabled or #options.rules == 0 then return end
@@ -663,11 +559,7 @@ function private.autoAssign()
   autoAssignCounter = autoAssignCounter + 1
   autoAssignNote = { id = autoAssignCounter, text = sformat("Gave %d item%s by your rules", given, given == 1 and "" or "s") }
 end
---#end region
 
---#region loot window
----Called from the reserves loot window hook with every item in the open window.
----@param items {itemLink:string, sourceGuid:string?, slot:number?, quality:number?}[]
 function ns.reserves.rolls.OnLootWindow(items)
   lootItems = {}
   local worthRolling = false
@@ -683,8 +575,7 @@ function ns.reserves.rolls.OnLootWindow(items)
     end
   end
   private.autoAssign()
-  -- the window comes up by itself for the host in a group with a list or under master loot, once per
-  -- corpse: re-opening one doesn't bring it back. /wu sr roll opens it anytime
+  -- comes up by itself for the host with a list or master loot, once per corpse. /wu sr roll opens it anytime
   if worthRolling and IsInGroup() and ns.reserves.IsHost() and (list or ns.reserves.MasterLooterUnit())
     and not (source and shownForSource[source]) and ns.gui and ns.gui.ShowRollWindow then
     if source then shownForSource[source] = true end
@@ -702,13 +593,8 @@ end
 function ns.reserves.rolls.LOOT_SLOT_CLEARED(slot)
   if slot then givenSlots[slot] = nil end
 end
---#end region
 
---#region results
----The WUR1: string for a list: our own awards and its presence record. Without a code, our awards made
----with no list active in the last 12 hours. Awards taken back go in too, so a paste takes them back on
----the site.
----@param code string?
+-- our own awards and the presence record. undone ones go too, so a paste takes them back on the site
 ---@return string str
 ---@return number given awards in it that still stand
 ---@return number undone awards in it that were taken back
@@ -723,9 +609,7 @@ function ns.reserves.rolls.ResultsString(code)
   return ns.reservesFormat.EncodeResultsString(results), #awards - undone, undone
 end
 
----"/wu sr results" for the active list, "/wu sr results CODE" for another, "/wu sr results none" for
----the awards made without a list.
----@param arg string?
+-- "/wu sr results [CODE|none]", none for the awards made without a list
 function ns.reserves.rolls.ShowResults(arg)
   local code
   if arg and arg:lower() == "none" then
@@ -749,11 +633,8 @@ function ns.reserves.rolls.ShowResults(arg)
   ns.gui:ShowDetail(sformat("Results %s, %d award%s%s (tick Select text to copy)", code or "without a list", count, count == 1 and "" or "s",
     undone > 0 and sformat(", %d taken back", undone) or ""), str)
 end
---#end region
 
---#region commands
----"/wu sr roll [item] [seconds]" starts a roll, with no item it opens the window.
----@param rest string
+-- "/wu sr roll [item] [seconds]", with no item it opens the window
 function ns.reserves.rolls.RollCommand(rest)
   local link, seconds = rest:match("^(|c.-|r)%s*(%d*)$")
   if not link then
@@ -764,8 +645,7 @@ function ns.reserves.rolls.RollCommand(rest)
   if not ok then ns.print(message) end
 end
 
----"/wu sr free [item] Name" awards without a roll, to the target when no name is given.
----@param rest string
+-- "/wu sr free [item] Name", to the target when no name is given
 function ns.reserves.rolls.FreeCommand(rest)
   local link, name = rest:match("^(|c.-|r)%s*(.-)$")
   if not link then name = rest end
@@ -773,4 +653,3 @@ function ns.reserves.rolls.FreeCommand(rest)
   local _, message = ns.reserves.rolls.AwardFree(name, link)
   if message then ns.print(message) end
 end
---#end region

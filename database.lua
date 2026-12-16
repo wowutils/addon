@@ -411,8 +411,7 @@ end
 if not WowUtilsDB.localData.lootWindows then -- installs from before lootWindows existed
   WowUtilsDB.localData.lootWindows = {}
 end
--- soft reserves, forever only. localData never goes out to guildmates, so neither dbVersion nor
--- configVersion has to move for these
+-- soft reserves, forever only. localData never goes to guildmates, so no dbVersion or configVersion bump
 if ns.IsForever then
   local localData = WowUtilsDB.localData
   if not localData.reserves then -- added on 1.0.13
@@ -428,7 +427,7 @@ if ns.IsForever then
   if not reserves.pendingUndos then -- added on 1.0.13, undos heard before their award
     reserves.pendingUndos = {}
   end
-  -- test builds before 1.0.13 kept the log at the top of localData
+  -- test builds kept the log at the top of localData
   if localData.softresLog then
     for _, line in ipairs(localData.softresLog) do
       table.insert(reserves.log, line)

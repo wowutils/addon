@@ -687,12 +687,6 @@ local function CreateListPanel(parent, insetX, insetY)
   return scroll, content
 end
 
----The popup windows' header: a bar with the accent line under it, the title and a close button.
----@param frame Frame
----@param titleText string
----@return Texture header
----@return FontString title
----@return Button closeBtn
 local function CreateWindowHeader(frame, titleText)
   local header = frame:CreateTexture(nil, "ARTWORK")
   header:SetColorTexture(unpack(COLORS.header))
@@ -1427,25 +1421,15 @@ local VERSION_STATUS = {
   ok = { text = "ok", color = COLORS.accent },
 }
 
----A window's status line, where the answers to its buttons show.
----@param status FontString
----@param message string?
----@param color table? COLORS.text when nil
 local function SetStatus(status, message, color)
   status:SetText(message or "")
   status:SetTextColor(unpack(color or COLORS.text))
 end
 
----@param text string
----@param color table
----@return string
 local function ColorText(text, color)
   return CreateColor(unpack(color)):WrapTextInColorCode(text)
 end
 
----The reserve list's details for its section header.
----@param list wowutils_reserveList
----@return string
 local function GetListDetails(list)
   local details = {}
   if list.faction then tinsert(details, ns.reservesFormat.factionNames[list.faction]) end
@@ -1461,9 +1445,6 @@ local function GetListDetails(list)
   return table.concat(details, ", ")
 end
 
----Soft reserves: the active list with its reservers, a picker, the WUL1: paste box and the addon check.
----@param parent Frame
----@return fun() refresh
 function GUI:CreateReservesPanel(parent)
   local activeLabel = CreateOptionLabel(parent, "Active list")
   activeLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 12, -14)
@@ -1533,8 +1514,7 @@ function GUI:CreateReservesPanel(parent)
   local importButton = CreateButton(parent, "Import", 70, 22)
   importButton:SetPoint("LEFT", paste, "RIGHT", 6, 0)
 
-  -- its own row under the paste box, the panel's full width: the import, share and addon check messages
-  -- are whole sentences, and beside the Import button they got cut off
+  -- its own full width row, the messages are whole sentences
   status = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   status:SetPoint("TOPLEFT", pasteLabel, "BOTTOMLEFT", 0, -12)
   status:SetPoint("RIGHT", parent, "RIGHT", -12, 0)
@@ -1580,8 +1560,6 @@ function GUI:CreateReservesPanel(parent)
     end)
   end
 
-  ---@param itemId number
-  ---@return string
   local function GetItemText(itemId)
     local link = select(2, C_Item.GetItemInfo(itemId))
     if link then return link end
@@ -1676,8 +1654,6 @@ function GUI:CreateReservesPanel(parent)
     return row
   end
 
-  ---@param entry wowutils_reserveEntry
-  ---@return string
   local function GetReservedText(entry)
     local items = {}
     for _, item in ipairs(entry.items) do
@@ -1686,8 +1662,6 @@ function GUI:CreateReservesPanel(parent)
     return #items > 0 and table.concat(items, ", ") or "nothing yet"
   end
 
-  ---@param h wowutils_reserveHard
-  ---@return string
   local function GetHardText(h)
     local parts = {}
     if h["for"] then tinsert(parts, sformat("for %s", h["for"])) end
@@ -1695,8 +1669,6 @@ function GUI:CreateReservesPanel(parent)
     return table.concat(parts, ": ")
   end
 
-  ---the list's sections, each a header over one row per reserver, hard reserve or group member
-  ---@return {title:string, info:string?, rows:{name:string, info:string, class:string?, itemIds:number[]?}[]}[]
   local function GetSections()
     local sections = {}
     local list = ns.reserves.GetVisibleList()
@@ -1781,7 +1753,6 @@ function GUI:CreateReservesPanel(parent)
   return Refresh
 end
 
----lists and version results change from events and raid messages, refresh while the tab is open
 function GUI:OnReservesChanged()
   if not (self.frame and self.frame:IsShown() and self.reservesRefresh) then return end
   local tab = self.tabs and self.tabs[self.activeTab]
@@ -1807,11 +1778,6 @@ local ROLL_LOOT_VISIBLE = 4 -- loot rows shown before that list scrolls, the rol
 local ROLL_AWARDS_VISIBLE = 4 -- our award rows shown before that list scrolls
 local ROLL_TYPE_COLORS = { SR = COLORS.accent, MS = COLORS.text, OS = COLORS.muted }
 
----a small movable window in the shared look, with the detail window's header
----@param name string global frame name
----@param width number
----@param height number
----@param titleText string
 local function CreateSmallWindow(name, width, height, titleText)
   local frame = CreateFrame("Frame", name, UIParent, "BackdropTemplate")
   frame:SetSize(width, height)
@@ -1822,8 +1788,7 @@ local function CreateSmallWindow(name, width, height, titleText)
   frame:SetScript("OnDragStart", frame.StartMoving)
   frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
   ApplyWindowTheme(frame)
-  -- same strata as the main window, so toplevel keeps each window whole: a click or a show raises the frame
-  -- with all its children, instead of the two windows' parts interleaving by frame level
+  -- same strata as the main window, so toplevel raises each window whole
   frame:SetFrameStrata("HIGH")
   frame:SetToplevel(true)
   frame:SetBackdropColor(unpack(COLORS.windowSolid))
@@ -1834,9 +1799,6 @@ local function CreateSmallWindow(name, width, height, titleText)
   return frame
 end
 
----Runs fn a few times a second while the frame is shown, for the countdowns.
----@param frame Frame
----@param fn fun()
 local function TickWhileShown(frame, fn)
   local ticker
   frame:HookScript("OnShow", function()
@@ -1849,12 +1811,6 @@ local function TickWhileShown(frame, fn)
   end)
 end
 
----A row of a roll window list, made the first time the list is that long and kept after.
----@param rows table the list's pool
----@param index number
----@param content Frame the list panel's content
----@param setup fun(row: table) adds the row's own parts once
----@return table row
 local function GetRollRow(rows, index, content, setup)
   local row = rows[index]
   if not row then
@@ -1893,10 +1849,6 @@ local function GetRollRow(rows, index, content, setup)
   return row
 end
 
----A bordered holder with a scrolling list inside.
----@param parent Frame
----@return Frame holder
----@return Frame content
 local function CreateRollList(parent)
   local holder = CreateFrame("Frame", nil, parent, "BackdropTemplate")
   ApplyPanelTheme(holder)
@@ -1904,9 +1856,6 @@ local function CreateRollList(parent)
   return holder, content
 end
 
----an item link in a font string, with the item's tooltip on hover
----@param parent Frame
----@param width number
 local function CreateItemLine(parent, width)
   local holder = CreateFrame("Frame", nil, parent)
   holder:SetSize(width, ROLL_ROW_HEIGHT)
@@ -1947,8 +1896,6 @@ StaticPopupDialogs["WOWUTILS_UNDO_AWARD"] = {
   preferredIndex = 3,
 }
 
----The host's window: the open loot window's items to start a roll from, the rolls in order with a flip
----and a give per roller, a free award to the target, and our awards on the list with an undo each.
 function GUI:CreateRollWindow()
   if self.rollFrame then return end
   local frame = CreateSmallWindow("WowUtilsRollWindow", 440, 620, "Loot rolls")
@@ -2167,8 +2114,6 @@ function GUI:ShowRollWindow()
   self.rollRefresh()
 end
 
----The raider's window for a roll the host opened: SR (only with a reserve on the item), MS and OS, each
----doing the same server roll /roll does.
 function GUI:CreateRaiderRollWindow()
   if self.raiderRollFrame then return end
   local frame = CreateSmallWindow("WowUtilsRaiderRollWindow", 320, 122, "Roll")
@@ -2266,7 +2211,6 @@ function GUI:ShowRaiderRoll()
   self.raiderRollRefresh()
 end
 
----rolls, choices and the loot window change from events and raid messages
 function GUI:OnRollChanged()
   if self.rollFrame and self.rollFrame:IsShown() then
     self.rollRefresh()
@@ -2274,18 +2218,12 @@ function GUI:OnRollChanged()
   self:OnReservesChanged() -- an award changes the +1s the tab shows
 end
 
----"Poor" to "Epic" in the item's quality color
----@param quality number
----@return string
 local function GetQualityText(quality)
   local name = _G["ITEM_QUALITY" .. quality .. "_DESC"] or tostring(quality)
   local color = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
   return color and color.hex and sformat("%s%s|r", color.hex, name) or name
 end
 
----The host's loot options: the roll order with +1s, and the auto assign rules with a row to add one.
----@param parent Frame
----@return fun() refresh
 function GUI:CreateLootOptions(parent)
   local plusOnes = WowUtilsDB.options.plusOnes
   local autoAssign = WowUtilsDB.options.autoAssign
@@ -2402,8 +2340,6 @@ function GUI:CreateLootOptions(parent)
     end)
   end
 
-  ---@param itemId number
-  ---@return string
   local function GetItemText(itemId)
     local link = select(2, C_Item.GetItemInfo(itemId))
     if link then return link end
