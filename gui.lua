@@ -1466,7 +1466,7 @@ function GUI:CreateReservesPanel(parent)
     local options = {}
     for code, list in pairs(ns.reserves.GetLists()) do
       tinsert(options, {
-        text = sformat("%s  %s%s", code, list.raidSlug or "", list.startsAt and date("  %a %d %b %H:%M", list.startsAt) or ""),
+        text = ns.reservesFormat.ListTitle(list),
         value = code,
         startsAt = list.startsAt or 0,
       })
@@ -1704,7 +1704,9 @@ function GUI:CreateReservesPanel(parent)
         local name = plus > 0 and sformat("%s %s", entry.name, ColorText(sformat("+%d", plus), COLORS.muted)) or entry.name
         tinsert(reservers, { name = name, info = GetReservedText(entry), class = entry.class, itemIds = itemIds })
       end
-      tinsert(sections, { title = sformat("Reserves (%d)", #list.entries), info = GetListDetails(list), rows = reservers })
+      local title = sformat("Reserves (%d)", #list.entries)
+      if list.runLabel then title = sformat("%s · %s", list.runLabel, title) end
+      tinsert(sections, { title = title, info = GetListDetails(list), rows = reservers })
 
       if #list.hard > 0 then
         local hard = {}

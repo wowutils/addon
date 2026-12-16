@@ -259,6 +259,27 @@ describe("active list", function()
   end)
 end)
 
+describe("list picker", function()
+  local ns
+  before_each(function() ns = newAddon() end)
+
+  it("leads a group's list with its label and keeps the code at the end", function()
+    local list = { code = "R4N2GB", raidSlug = "onyxias-lair", runLabel = "Thursday Setup 1", startsAt = 1765310400, entries = {}, hard = {} }
+    assert.equals("Thursday Setup 1 · " .. date("%a %d %b %H:%M", 1765310400) .. " · R4N2GB", ns.reservesFormat.ListTitle(list))
+  end)
+
+  it("cuts a long label so the date and code still fit", function()
+    local list = { code = "R4N2GB", runLabel = "Thursday Progression Setup 1 Run 2", entries = {}, hard = {} }
+    assert.equals("Thursday Progression Set · R4N2GB", ns.reservesFormat.ListTitle(list))
+  end)
+
+  it("shows a whole night's list as before, with and without a start", function()
+    assert.equals("K7Q2MX  onyxias-lair  " .. date("%a %d %b %H:%M", 1765310400),
+      ns.reservesFormat.ListTitle({ code = "K7Q2MX", raidSlug = "onyxias-lair", startsAt = 1765310400 }))
+    assert.equals("K7Q2MX  onyxias-lair", ns.reservesFormat.ListTitle({ code = "K7Q2MX", raidSlug = "onyxias-lair" }))
+  end)
+end)
+
 describe("!sr reply", function()
   local ns, list
   before_each(function()

@@ -228,6 +228,21 @@ function ns.reservesFormat.Fingerprint(list)
   end
   return sformat("%x%04x", b, a)
 end
+
+ns.reservesFormat.pickerLabelLength = 24 -- the list picker is narrow, the date and code have to fit beside it
+
+---A list's line in the list picker, newest night first. A group's list leads with its label, the code
+---stays at the end since it is how the host finds the list on the site.
+---@param list wowutils_reserveList
+---@return string
+function ns.reservesFormat.ListTitle(list)
+  local label = private.cleanText(list.runLabel, ns.reservesFormat.pickerLabelLength)
+  local when = list.startsAt and date("%a %d %b %H:%M", list.startsAt)
+  if label then
+    return when and sformat("%s · %s · %s", label, when, list.code) or sformat("%s · %s", label, list.code)
+  end
+  return sformat("%s  %s%s", list.code, list.raidSlug or "", when and ("  " .. when) or "")
+end
 --#end region
 
 --#region paste string
