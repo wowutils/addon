@@ -21,6 +21,7 @@ local types = ns.enums.addonMessagesTypes
 ---@class wowutils_reservesStore
 ---@field lists table<string, wowutils_reserveList> code -> list
 ---@field active wowutils_reserveActive?
+---@field kept {code:string, at:number}? the list the host's first roll or award kept for the night
 ---@field log string[] the last lines of ns.reserves.Log
 
 ---@return wowutils_reservesStore
@@ -202,19 +203,22 @@ end
 function ns.reserves.GetActiveCode()
   local store = private.store()
   -- alone the roster is only us, which says nothing about which group's list is ours
-  return ns.reservesFormat.ResolveActiveCode(store.active, store.lists, GetServerTime(), IsInGroup() and ns.reserves.RosterNames() or nil)
+  return ns.reservesFormat.ResolveActiveCode(store.active, store.lists, GetServerTime(), IsInGroup() and ns.reserves.RosterNames() or nil, store.kept)
 end
 
----Makes the default list our own pick once the night's loot starts. The default follows who is in the
----raid, so while it forms it can move to another group's list, and one night's awards would end up
----split over two codes. A pick the host made stays as it is.
+---Keeps the default list once the night's loot starts. The default follows who is in the raid, so
+---while it forms it can move to another group's list, and one night's awards would end up split over
+---two codes. The kept list only wins a tie, a list that starts later still takes over at its start.
+---A pick the host made stays as it is.
 function ns.reserves.KeepActive()
   local store = private.store()
   if ns.reservesFormat.IsActiveFresh(store.active, GetServerTime()) then return end
   local code = ns.reserves.GetActiveCode()
   if not code then return end
-  store.active = { code = code, at = GetServerTime(), by = "self" }
-  ns.reserves.Log("kept list '%s' as the night's list", code)
+  if not (store.kept and store.kept.code == code) then
+    ns.reserves.Log("kept list '%s' as the night's list", code)
+  end
+  store.kept = { code = code, at = GetServerTime() }
 end
 
 ---@return wowutils_reserveList?

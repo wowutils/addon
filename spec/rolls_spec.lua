@@ -219,8 +219,20 @@ describe("the night's list", function()
     assert.equals("B", ns.reserves.GetActiveCode())
     assert.is_true((ns.reserves.rolls.StartRoll(drapeLink)))
     WowStub.units.raid2, WowStub.units.raid4 = nil, nil -- B's raiders leave, A's would now win the default
+    WowStub.now = WowStub.now + 3600
     assert.equals("B", ns.reserves.GetActiveCode())
-    assert.equals("self", WowUtilsDB.localData.reserves.active.by)
+  end)
+
+  it("still hands over to a list that starts later, after a roll on the earlier one", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = copy(raidUnits), leader = "raid1" })
+    twoGroups(ns)
+    local store = WowUtilsDB.localData.reserves
+    store.lists.LATER = assert(ns.reservesFormat.ParseList({ code = "LATER", startsAt = GetServerTime() + 4 * 3600, entries = {} }))
+    store.lists.LATER.source = "file"
+    ns.reserves.rolls.StartRoll(drapeLink)
+    assert.equals("B", ns.reserves.GetActiveCode())
+    WowStub.now = WowStub.now + 4 * 3600 + 60
+    assert.equals("LATER", ns.reserves.GetActiveCode())
   end)
 
   it("keeps the host's own pick when a roll starts", function()

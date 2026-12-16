@@ -312,13 +312,14 @@ end
 --#region active list
 ---The list whose night window covers now. A night that already started beats one that is only in its
 ---lead time, so back to back nights hand over at the second one's start. Lists of one night start
----together, one per group, so a tie goes to the list with the most reservers in our raid, then the
----lowest code.
+---together, one per group, so a tie goes to the list kept for the night, then to the one with the
+---most reservers in our raid, then the lowest code.
 ---@param lists table<string, wowutils_reserveList>
 ---@param now number server time
 ---@param rosterNames string[]? everyone in the raid, nil leaves the tie to the code
+---@param keptCode string? the list kept for the night, it wins a tie and nothing else
 ---@return string? code
-function ns.reservesFormat.SelectDefaultCode(lists, now, rosterNames)
+function ns.reservesFormat.SelectDefaultCode(lists, now, rosterNames, keptCode)
   local inRaid = {} -- code -> reservers in the raid, only counted for lists that tie
   local function countInRaid(code)
     if not rosterNames then return 0 end
@@ -333,6 +334,7 @@ function ns.reservesFormat.SelectDefaultCode(lists, now, rosterNames)
   end
   ---@return boolean
   local function winsTie(code, best)
+    if code == keptCode or best == keptCode then return code == keptCode end
     local mine, theirs = countInRaid(code), countInRaid(best)
     if mine ~= theirs then return mine > theirs end
     return code < best
@@ -368,12 +370,13 @@ end
 ---@param lists table<string, wowutils_reserveList>
 ---@param now number server time
 ---@param rosterNames string[]? see SelectDefaultCode
+---@param kept {code:string, at:number}? the list kept for the night, while fresh it wins a tie
 ---@return string? code
-function ns.reservesFormat.ResolveActiveCode(active, lists, now, rosterNames)
+function ns.reservesFormat.ResolveActiveCode(active, lists, now, rosterNames, kept)
   if ns.reservesFormat.IsActiveFresh(active, now) then
     return active.code
   end
-  return ns.reservesFormat.SelectDefaultCode(lists, now, rosterNames)
+  return ns.reservesFormat.SelectDefaultCode(lists, now, rosterNames, ns.reservesFormat.IsActiveFresh(kept, now) and kept.code or nil)
 end
 
 ---Whether a pick or broadcast still counts, it stops after a raid night.
