@@ -748,47 +748,47 @@ ns.mapping = {
     end,
     -- soft reserves: the parsers only read the payload, reserves.lua decides who may send what.
     -- no configVersion/dbVersion guard, they carry their own protocol version
-    [currentUsage.reservesActive] = function(configVersion, dbVersion, str, db, key, channel, sender) -- T
+    [currentUsage.reservesActive] = function(configVersion, dbVersion, str, db, key, channel, sender) -- S
       if not ns.reserves or channel == "GUILD" then return end
       local code, fingerprint = strsplit("^", str, 2)
       ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.reservesActive, { code = code, fingerprint = fingerprint }, channel, sender)
     end,
-    [currentUsage.reservesListShare] = function(configVersion, dbVersion, str, db, key, channel, sender) -- U
+    [currentUsage.reservesListShare] = function(configVersion, dbVersion, str, db, key, channel, sender) -- T
       if not ns.reserves or channel == "GUILD" then return end
       local t = ns.mapping.SafeDeserializeCBOR(str)
       if type(t) ~= "table" then return end
       ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.reservesListShare, t, channel, sender)
     end,
-    [currentUsage.reservesListRequest] = function(configVersion, dbVersion, str, db, key, channel, sender) -- V
+    [currentUsage.reservesListRequest] = function(configVersion, dbVersion, str, db, key, channel, sender) -- U
       if not ns.reserves or channel == "GUILD" then return end
       ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.reservesListRequest, str, channel, sender)
     end,
-    [currentUsage.reservesVersionPing] = function(configVersion, dbVersion, str, db, key, channel, sender) -- W
+    [currentUsage.reservesVersionPing] = function(configVersion, dbVersion, str, db, key, channel, sender) -- V
       if not ns.reserves or channel == "GUILD" then return end
       ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.reservesVersionPing, true, channel, sender)
     end,
-    [currentUsage.reservesVersionPong] = function(configVersion, dbVersion, str, db, key, channel, sender) -- X
+    [currentUsage.reservesVersionPong] = function(configVersion, dbVersion, str, db, key, channel, sender) -- W
       if not ns.reserves or channel == "GUILD" then return end
       local version, protocol, name = strsplit("^", str, 3)
       ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.reservesVersionPong, { version = version, protocol = tonumber(protocol) or 0, name = name }, channel, sender)
     end,
-    [currentUsage.reservesAward] = function(configVersion, dbVersion, str, db, key, channel, sender) -- Y
+    [currentUsage.reservesAward] = function(configVersion, dbVersion, str, db, key, channel, sender) -- X
       if not ns.reserves or channel ~= "GUILD" then return end
       local t = ns.mapping.SafeDeserializeCBOR(str)
       if type(t) ~= "table" then return end
       ns.reserves.OnGuildAward(t, sender, key)
     end,
-    [currentUsage.rollStart] = function(configVersion, dbVersion, str, db, key, channel, sender) -- Z
+    [currentUsage.rollStart] = function(configVersion, dbVersion, str, db, key, channel, sender) -- Y
       if not ns.reserves or channel == "GUILD" then return end
       local id, itemId, seconds, itemLink = strsplit("^", str, 4)
       ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.rollStart, { id = id, itemId = tonumber(itemId), seconds = tonumber(seconds), itemLink = itemLink }, channel, sender)
     end,
-    [currentUsage.rollChoice] = function(configVersion, dbVersion, str, db, key, channel, sender) -- a
+    [currentUsage.rollChoice] = function(configVersion, dbVersion, str, db, key, channel, sender) -- Z
       if not ns.reserves or channel == "GUILD" then return end
       local id, choice = strsplit("^", str, 2)
       ns.reserves.OnGroupMessage(ns.enums.addonMessagesTypes.rollChoice, { id = id, choice = choice }, channel, sender)
     end,
-    [currentUsage.reservesAwardUndo] = function(configVersion, dbVersion, str, db, key, channel, sender) -- b
+    [currentUsage.reservesAwardUndo] = function(configVersion, dbVersion, str, db, key, channel, sender) -- a
       if not ns.reserves or channel ~= "GUILD" then return end
       local t = ns.mapping.SafeDeserializeCBOR(str)
       if type(t) ~= "table" then return end
