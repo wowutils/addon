@@ -316,7 +316,9 @@ describe("list picker", function()
 
   it("cuts a long label so the date and code still fit", function()
     local list = { code = "R4N2GB", runLabel = "Thursday Progression Setup 1 Run 2", entries = {}, hard = {} }
-    assert.equals("Thursday Progression Set · R4N2GB", ns.reservesFormat.ListTitle(list))
+    assert.equals("Thursday Progres · R4N2GB", ns.reservesFormat.ListTitle(list))
+    list.runLabel = "Donnerstag GrupÜber" -- "Ü" is two bytes, the 16th and 17th
+    assert.equals("Donnerstag Grup · R4N2GB", ns.reservesFormat.ListTitle(list))
   end)
 
   it("shows a whole night's list as before, with and without a start", function()
