@@ -1455,6 +1455,8 @@ local function GetListDetails(list)
   if list.source == "paste" then tinsert(details, "pasted") end
   if list.hidden and not ns.reserves.SeesHiddenReserves() then
     tinsert(details, "other reserves stay hidden until the raid is over")
+    -- a raid share of a hidden list carries nobody's reserves, the host answers !sr with ours
+    if #list.entries == 0 then tinsert(details, "whisper !sr to the raid leader to see yours") end
   end
   return table.concat(details, ", ")
 end
