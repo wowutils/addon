@@ -10,7 +10,7 @@ local strsub, strfind, strchar, strbyte = string.sub, string.find, string.char, 
 ---@class wowutils_json
 ns.json = {}
 
--- pure lua so the specs run it outside the game. null reads as nil
+-- a pure lua stand-in for C_EncodingUtil's JSON, so the specs run outside the game. null reads as nil
 do
   local escapes = { ['"'] = '"', ['\\'] = '\\', ['/'] = '/', b = '\b', f = '\f', n = '\n', r = '\r', t = '\t' }
   local maxDepth = 32

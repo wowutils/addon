@@ -29,6 +29,11 @@ local lootItems = {}
 -- a give can land before the slot reads empty
 ---@type table<number, boolean>
 local givenSlots = {}
+-- gives sent and waiting for their slot to empty. the award is written once it does, so a give the
+-- server refused (full bags, out of range) is never recorded
+---@type table<number, wowutils_give>
+local pendingGives = {}
+local giveTimeout = 3
 -- loot sources the roll window already came up for
 local shownForSource = {}
 local rollCounter = 0
@@ -45,6 +50,10 @@ end
 function private.clampSeconds(seconds)
   seconds = math.floor(tonumber(seconds) or ns.reserves.rolls.defaultSeconds)
   return math.max(minSeconds, math.min(maxSeconds, seconds))
+end
+
+function private.orderPlusOnes(plusOnes)
+  return WowUtilsDB.options.reserves.plusOnes.orderMainSpec and plusOnes or nil
 end
 
 local matcher
@@ -120,6 +129,8 @@ function ns.reserves.rolls.StartRoll(itemLink, seconds)
   if not private.getMatcher() then
     return false, "This client's roll lines can't be read, so rolls can't be counted."
   end
+  local stripped = ns.reserves.StrippedListMessage()
+  if stripped then return false, stripped end
   seconds = private.clampSeconds(seconds)
   ns.reserves.KeepActive()
   rollCounter = rollCounter + 1
@@ -128,9 +139,13 @@ function ns.reserves.rolls.StartRoll(itemLink, seconds)
   ns.events.RegisterEvent("CHAT_MSG_SYSTEM")
   private.recordPresence()
   ns.reserves.Log("roll %s opened for item %d, %d seconds", id, itemId, seconds)
-  ns.communication.SendGroupMessage(types.rollStart, ns.mapping.GetMsgData(ns.enums.context.rollStart, {
-    id = id, itemId = itemId, seconds = seconds, itemLink = itemLink,
-  }), { subKey = id })
+  local thisSession = session
+  -- built when it leaves the queue, with the seconds left then, so raiders don't roll past our close
+  ns.communication.SendGroupMessage(types.rollStart, function()
+    local left = math.floor(thisSession.endsAt - GetTime())
+    if session ~= thisSession or left < 1 then return nil end
+    return ns.mapping.GetMsgData(ns.enums.context.rollStart, { id = id, itemId = itemId, seconds = left, itemLink = itemLink })
+  end, { subKey = id })
   ns.reserves.SendChat({ sformat("Roll for %s, %d seconds. /roll for main spec, a reserve counts by itself. /roll 99 for off spec.", itemLink, seconds) }, ns.reserves.GroupChatType())
   private.scheduleClose(session)
   private.refresh()
@@ -148,12 +163,24 @@ function private.closeRoll()
   if not session or session.closed then return end
   session.closed = true
   ns.events.UnregisterEvent("CHAT_MSG_SYSTEM")
-  local sorted = ns.reserves.rolls.SortedRolls()
+  local sorted, plusOnes = ns.reserves.rolls.SortedRolls()
   ns.reserves.Log("roll %s closed with %d roll(s)", session.id, #sorted)
   if not next(session.awarded) then
     local top = sorted[1]
-    ns.reserves.SendChat({ top and sformat("Rolls closed for %s. Top: %s (%s)", session.itemLink, top.name, ns.reservesFormat.RollText(top))
-      or sformat("Rolls closed for %s, nobody rolled.", session.itemLink) }, ns.reserves.GroupChatType())
+    local tied = top and ns.reservesFormat.TiedTop(sorted, private.orderPlusOnes(plusOnes)) or {}
+    local lines
+    if not top then
+      lines = { sformat("Rolls closed for %s, nobody rolled.", session.itemLink) }
+    elseif #tied > 1 then
+      local names = {}
+      for _, roll in ipairs(tied) do
+        tinsert(names, sformat("%s (%s)", roll.name, ns.reservesFormat.RollText(roll)))
+      end
+      lines = ns.reservesFormat.PackChatLines(sformat("Rolls closed for %s. Tie: ", session.itemLink), names)
+    else
+      lines = { sformat("Rolls closed for %s. Top: %s (%s)", session.itemLink, top.name, ns.reservesFormat.RollText(top)) }
+    end
+    ns.reserves.SendChat(lines, ns.reserves.GroupChatType())
   end
   private.refresh()
 end
@@ -176,16 +203,20 @@ end
 function ns.reserves.rolls.SortedRolls()
   local plusOnes = ns.reserves.rolls.PlusOnes(ns.reserves.GetActiveCode())
   if not session then return {}, plusOnes end
-  return ns.reservesFormat.SortedRolls(session, WowUtilsDB.options.plusOnes.orderMainSpec and plusOnes or nil), plusOnes
+  return ns.reservesFormat.SortedRolls(session, private.orderPlusOnes(plusOnes)), plusOnes
 end
 
 function ns.reserves.rolls.CanGive()
   return session ~= nil and session.closed == true
 end
 
--- an award taken back gives the item back to the roll
+-- an award taken back gives the item back to the roll, a give still landing counts as given
 function ns.reserves.rolls.IsGiven(slug)
-  local id = session and session.awarded[slug]
+  if not session then return false end
+  for _, give in pairs(pendingGives) do
+    if give.sessionId == session.id and give.slug == slug then return true end
+  end
+  local id = session.awarded[slug]
   local award = id and WowUtilsDB.localData.awards[id]
   return award ~= nil and not award.undone
 end
@@ -221,30 +252,26 @@ ns.reserves.RegisterGroupHandler(types.rollStart, function(data, sender)
     return
   end
   local id, itemId, itemLink = data.id, data.itemId, data.itemLink
-  if not (id and id:match("^%d+%-%d+$") and itemId and data.seconds and ns.reservesFormat.CleanItemLink(itemLink, itemId)) then
+  local seconds = data.seconds and math.min(maxSeconds, math.floor(data.seconds))
+  if not (id and id:match("^%d+%-%d+$") and itemId and seconds and seconds >= 1 and ns.reservesFormat.CleanItemLink(itemLink, itemId)) then
     ns.reserves.LogOnce("ignoredRoll:unreadable:" .. sender, "unreadable roll from '%s'", sender)
     return
   end
   local reserved = ns.reservesFormat.ReserveBonus(ns.reserves.GetActiveList(), itemId, ns.me.name, ns.reserves.RosterNames())
-  offered = { id = id, itemId = itemId, itemLink = itemLink, endsAt = GetTime() + private.clampSeconds(data.seconds), reserved = reserved }
+  offered = { id = id, itemId = itemId, itemLink = itemLink, endsAt = GetTime() + seconds, reserved = reserved }
   ns.reserves.LogOnce("rollOffered", "first roll offered by '%s'", sender)
   if ns.gui and ns.gui.ShowRaiderRoll then ns.gui:ShowRaiderRoll() end
 end)
 
--- MS tells the host whatever our list says, the host's copy decides SR and may hold a reserve ours lacks
+-- MS goes to the host only when we could have picked SR. the host's copy decides SR, and a hidden or
+-- outdated copy of ours may lack a reserve the host holds: sending MS then would cost the raider it
 ---@return boolean ok
----@return string? message why not, for the player
 function ns.reserves.rolls.Pick(choice)
   local roll = offered
   if not roll or roll.picked or GetTime() > roll.endsAt or not ns.reservesFormat.rollTypeRank[choice] then return false end
   if choice == "SR" and not roll.reserved then return false end
-  -- unverified on forever, without it the raider types /roll
-  if not RandomRoll then
-    ns.reserves.LogOnce("missing:RandomRoll", "no RandomRoll on this client")
-    return false, choice == "OS" and "Type /roll 99, this client has no roll button." or "Type /roll, this client has no roll button."
-  end
   roll.picked = choice
-  if choice == "MS" then
+  if choice == "MS" and roll.reserved then
     ns.communication.SendGroupMessage(types.rollChoice, ns.mapping.GetMsgData(ns.enums.context.rollChoice, { id = roll.id, choice = "MS" }), { subKey = roll.id })
   end
   ns.reserves.LogOnce("rollPicked", "first roll button used: %s", choice)
@@ -269,41 +296,74 @@ function private.lootSlotFor(itemId)
   return nil
 end
 
+---@class wowutils_give
+---@field winner string
+---@field unit string?
+---@field rollType string
+---@field roll number?
+---@field bonus number?
+---@field itemId number
+---@field itemLink string
+---@field autoAssigned boolean?
+---@field sessionId string? the roll it was won in
+---@field slug string?
+
 -- master loot: only the candidate resolving to the winner's unit gets it, anything ambiguous goes by hand
-function private.giveMasterLoot(itemId, itemLink, winner, winnerUnit)
+---@return number? slot the give went out for
+---@return string? message why the host hands it over themselves
+function private.giveMasterLoot(give)
   local ml = ns.reserves.MasterLooterUnit()
   if not ml then
     ns.reserves.LogOnce("noMasterLoot", "not master loot, awards are handed over by the loot method or a trade")
-    return false
+    return nil
   end
-  if not (ml == "player" or UnitIsUnit("player", ml)) then return false end
-  -- unverified on forever, without them the host hands the item over by hand
-  if not (GetMasterLootCandidate and GiveMasterLoot) then
-    ns.reserves.LogOnce("missing:GiveMasterLoot", "no master loot give on this client")
-    return false, sformat("Hand %s to %s yourself, this client has no master loot give.", itemLink, winner)
-  end
-  local slot = private.lootSlotFor(itemId)
+  if not (ml == "player" or UnitIsUnit("player", ml)) then return nil end
+  local slot = private.lootSlotFor(give.itemId)
   if not slot then
-    ns.reserves.Log("item %d isn't in an open loot window, not given", itemId)
-    return false, sformat("Open the loot to hand %s to %s, or trade it.", itemLink, winner)
+    ns.reserves.Log("item %d isn't in an open loot window, not given", give.itemId)
+    return nil, sformat("Open the loot to hand %s to %s, or trade it.", give.itemLink, give.winner)
   end
   local found
   for index = 1, 40 do
     local name = GetMasterLootCandidate(slot, index)
-    local unit = name and winnerUnit and ns.reserves.ResolveSender(name, true)
-    if unit and UnitIsUnit(unit, winnerUnit) then
+    local unit = name and give.unit and ns.reserves.ResolveSender(name, true)
+    if unit and UnitIsUnit(unit, give.unit) then
       found = index
       break
     end
   end
   if not found then
-    ns.reserves.Log("'%s' isn't exactly one master loot candidate for slot %d, not given", winner, slot)
-    return false, sformat("Couldn't tell which candidate is %s, hand %s over yourself.", winner, itemLink)
+    ns.reserves.Log("'%s' isn't exactly one master loot candidate for slot %d, not given", give.winner, slot)
+    return nil, sformat("Couldn't tell which candidate is %s, hand %s over yourself.", give.winner, give.itemLink)
   end
-  ns.reserves.Log("giving loot slot %d to candidate %d ('%s')", slot, found, winner)
+  ns.reserves.Log("giving loot slot %d to candidate %d ('%s')", slot, found, give.winner)
   givenSlots[slot] = true
+  pendingGives[slot] = give
   GiveMasterLoot(slot, found)
-  return true
+  C_Timer.After(giveTimeout, function() private.giveTimedOut(slot, give) end)
+  return slot
+end
+
+-- no LOOT_SLOT_CLEARED in time: an empty slot still means it went, a slot still holding it that it didn't
+function private.giveTimedOut(slot, give)
+  if pendingGives[slot] ~= give then return end
+  local link = GetLootSlotLink(slot)
+  if not (link and tonumber(link:match("item:(%d+)")) == give.itemId) then
+    private.giveLanded(slot)
+    return
+  end
+  pendingGives[slot] = nil
+  givenSlots[slot] = nil
+  ns.reserves.Log("loot slot %d didn't reach '%s', nothing recorded", slot, give.winner)
+  ns.print(sformat("%s didn't reach %s, their bags may be full. Give it again or trade it.", give.itemLink, give.winner))
+  private.refresh()
+end
+
+function private.giveLanded(slot)
+  local give = pendingGives[slot]
+  if not give then return end
+  pendingGives[slot] = nil
+  private.recordAward(give)
 end
 
 function private.writeAward(winner, rollType, roll, itemId, itemLink, autoAssigned)
@@ -334,28 +394,50 @@ function private.writeAward(winner, rollType, roll, itemId, itemLink, autoAssign
   return award
 end
 
-function private.award(winner, winnerUnit, rollType, roll, itemId, itemLink, bonus)
+-- the raid hears it once it's written, an auto assign only goes to the guild
+function private.recordAward(give)
   -- the winner's +1s before this award, the raid sees them with the result
-  local plusOnes = rollType ~= "FREE" and ns.reserves.rolls.PlusOnes(ns.reserves.GetActiveCode())[ns.helpers.NormalizeCharacterName(winner)] or 0
-  local award, err = private.writeAward(winner, rollType, roll, itemId, itemLink)
+  local plusOnes = give.rollType ~= "FREE" and ns.reserves.rolls.PlusOnes(ns.reserves.GetActiveCode())[ns.helpers.NormalizeCharacterName(give.winner)] or 0
+  local award, err = private.writeAward(give.winner, give.rollType, give.roll, give.itemId, give.itemLink, give.autoAssigned)
   if not award then return nil, err end
-  local how = rollType == "FREE" and "free" or sformat("%s %d%s", rollType, roll, (bonus or 0) > 0 and sformat(" +%d", bonus) or "")
-  ns.reserves.SendChat({ sformat("%s goes to %s%s (%s)", itemLink, winner, plusOnes > 0 and sformat(" (+%d)", plusOnes) or "", how) }, ns.reserves.GroupChatType())
-  local _, message = private.giveMasterLoot(itemId, itemLink, winner, winnerUnit)
+  if give.slug and session and session.id == give.sessionId then
+    session.awarded[give.slug] = award.id
+  end
+  if not give.autoAssigned then
+    local how = give.rollType == "FREE" and "free" or sformat("%s %d%s", give.rollType, give.roll, (give.bonus or 0) > 0 and sformat(" +%d", give.bonus) or "")
+    ns.reserves.SendChat({ sformat("%s goes to %s%s (%s)", give.itemLink, give.winner, plusOnes > 0 and sformat(" (+%d)", plusOnes) or "", how) }, ns.reserves.GroupChatType())
+  end
+  private.refresh()
+  return award
+end
+
+-- under master loot the award waits for the give to land, otherwise it's written now and the host hands it over
+---@return wowutils_award? award written now
+---@return string? message for the host
+---@return boolean? giving the give went out, the award follows when it lands
+function private.award(give)
+  local slot, message = private.giveMasterLoot(give)
+  if slot then
+    private.refresh()
+    return nil, sformat("Giving %s to %s.", give.itemLink, give.winner), true
+  end
+  local award, err = private.recordAward(give)
+  if not award then return nil, err end
   return award, message
 end
 
 ---@return wowutils_award?
 ---@return string? message for the host
+---@return boolean? giving
 function ns.reserves.rolls.AwardRoll(slug)
   if not (session and session.closed and ns.reserves.IsHost()) then return nil end
   local roll = session.rolls[slug]
   if not roll or ns.reserves.rolls.IsGiven(slug) then return nil end
   local _, unit = private.member(roll.name)
-  local award, message = private.award(roll.name, unit, roll.rollType, roll.roll, session.itemId, session.itemLink, roll.bonus)
-  if award then session.awarded[slug] = award.id end
-  private.refresh()
-  return award, message
+  return private.award({
+    winner = roll.name, unit = unit, rollType = roll.rollType, roll = roll.roll, bonus = roll.bonus,
+    itemId = session.itemId, itemLink = session.itemLink, sessionId = session.id, slug = slug,
+  })
 end
 
 ---@return boolean ok
@@ -370,12 +452,12 @@ function ns.reserves.rolls.AwardFree(winner, itemLink)
   if not winner or winner == "" then return false, "Target the player or name them: /wu sr free [item] Name" end
   local member, unit = private.member(winner)
   if not member then return false, sformat("%s isn't exactly one member of the group.", winner) end
-  local award, message = private.award(member, unit, "FREE", nil, itemId, itemLink)
-  if not award then return false, message end
-  if session and session.itemId == itemId then
-    session.awarded[ns.helpers.NormalizeCharacterName(member)] = award.id
-  end
-  private.refresh()
+  local forRoll = session and session.itemId == itemId
+  local award, message, giving = private.award({
+    winner = member, unit = unit, rollType = "FREE", itemId = itemId, itemLink = itemLink,
+    sessionId = forRoll and session.id or nil, slug = forRoll and ns.helpers.NormalizeCharacterName(member) or nil,
+  })
+  if not (award or giving) then return false, message end
   return true, message
 end
 
@@ -494,13 +576,13 @@ local autoAssignCounter = 0
 
 function ns.reserves.rolls.GetAutoAssignNote() return autoAssignNote end
 
-function ns.reserves.rolls.GetAutoAssignRules() return WowUtilsDB.options.autoAssign.rules end
+function ns.reserves.rolls.GetAutoAssignRules() return WowUtilsDB.options.reserves.autoAssign.rules end
 
 -- our own name becomes "self", so the rule follows us to an alt
 ---@return boolean ok
 ---@return string? message for the player
 function ns.reserves.rolls.AddAutoAssignRule(raw)
-  local rules = WowUtilsDB.options.autoAssign.rules
+  local rules = WowUtilsDB.options.reserves.autoAssign.rules
   if (raw.target or "") == "" or ns.helpers.NormalizeCharacterName(raw.target) == ns.helpers.NormalizeCharacterName(ns.me.name) then
     raw.target = "self"
   end
@@ -519,28 +601,31 @@ function ns.reserves.rolls.AddAutoAssignRule(raw)
 end
 
 function ns.reserves.rolls.RemoveAutoAssignRule(index)
-  table.remove(WowUtilsDB.options.autoAssign.rules, index)
+  table.remove(WowUtilsDB.options.reserves.autoAssign.rules, index)
 end
 
--- the free award is written only once the give went out
+-- the free award is written once the give lands
 function private.autoGive(item, rule)
   local member, unit = private.member(rule.target == "self" and ns.me.name or rule.target)
   if not member then
     ns.Debug.print("auto assign: '%s' isn't exactly one member of the group, %s stays", rule.target, item.itemLink)
     return false
   end
-  local given, message = private.giveMasterLoot(item.itemId, item.itemLink, member, unit)
-  if not given then
+  local slot, message = private.giveMasterLoot({ winner = member, unit = unit, rollType = "FREE", itemId = item.itemId, itemLink = item.itemLink, autoAssigned = true })
+  if not slot then
     ns.Debug.print("auto assign: %s not given to '%s', %s", item.itemLink, member, tostring(message))
     return false
   end
-  private.writeAward(member, "FREE", nil, item.itemId, item.itemLink, true)
   return true
 end
 
 function private.autoAssign()
-  local options = WowUtilsDB.options.autoAssign
+  local options = WowUtilsDB.options.reserves.autoAssign
   if not options.enabled or #options.rules == 0 then return end
+  if ns.reserves.StrippedListMessage() then
+    ns.reserves.LogOnce("autoAssign:stripped", "auto assign kept everything back, our copy of the list has no reserves")
+    return
+  end
   local ml = ns.reserves.MasterLooterUnit()
   if not (ml and (ml == "player" or UnitIsUnit("player", ml))) then return end
   local list = ns.reserves.GetActiveList()
@@ -585,13 +670,19 @@ function ns.reserves.rolls.OnLootWindow(items)
 end
 
 function ns.reserves.rolls.LOOT_CLOSED()
+  -- a refused give leaves its slot full and the window open, one that closed with a give waiting emptied
+  for slot in pairs(pendingGives) do
+    private.giveLanded(slot)
+  end
   lootItems = {}
   givenSlots = {}
   private.refresh()
 end
 
 function ns.reserves.rolls.LOOT_SLOT_CLEARED(slot)
-  if slot then givenSlots[slot] = nil end
+  if not slot then return end
+  private.giveLanded(slot)
+  givenSlots[slot] = nil
 end
 
 -- our own awards and the presence record. undone ones go too, so a paste takes them back on the site

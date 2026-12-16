@@ -444,11 +444,11 @@ if ns.IsForever then
   if not localData.presence then -- added on 1.0.13, who was in the raid per list code
     localData.presence = {}
   end
-  if not WowUtilsDB.options.plusOnes then -- added on 1.0.13, the host's roll order
-    WowUtilsDB.options.plusOnes = { orderMainSpec = false }
-  end
-  if not WowUtilsDB.options.autoAssign then -- added on 1.0.13, the master looter's rules, never synced
-    WowUtilsDB.options.autoAssign = { enabled = false, rules = {} }
+  if not WowUtilsDB.options.reserves then -- added on 1.0.13, never synced
+    WowUtilsDB.options.reserves = {
+      plusOnes = { orderMainSpec = false }, -- the host's roll order
+      autoAssign = { enabled = false, rules = {} }, -- the master looter's rules
+    }
   end
 end
 ---@type wowutils_ownChar|wowutils_ownChar_forever

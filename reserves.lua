@@ -4,9 +4,6 @@
 ---@type string, wowutilsPrivate
 local addon_name, ns = ...
 
-if not ns.IsForever then return end
--- other files check `if ns.reserves`, not the client, so dropping the line above brings reserves to retail
-
 local sformat, tinsert, tconcat = string.format, table.insert, table.concat
 local GetServerTime = GetServerTime
 
@@ -81,16 +78,8 @@ function ns.reserves.RosterNames()
 end
 
 function ns.reserves.MasterLooterUnit()
-  -- unverified on forever: classic era keeps the global, newer clients moved it to C_PartyInfo
-  local getLootMethod = (C_PartyInfo and C_PartyInfo.GetLootMethod) or GetLootMethod
-  if not getLootMethod then
-    ns.reserves.LogOnce("missing:GetLootMethod", "no loot method lookup on this client")
-    return nil
-  end
-  local method, partyMaster, raidMaster = getLootMethod()
-  ns.reserves.LogOnce("lootMethod:" .. tostring(method), "loot method reads '%s', party master '%s', raid master '%s'", method, partyMaster, raidMaster)
-  local masterEnum = Enum and Enum.LootMethod and (Enum.LootMethod.Masterlooter or Enum.LootMethod.MasterLooter)
-  if method ~= "master" and (masterEnum == nil or method ~= masterEnum) then return nil end
+  local method, partyMaster, raidMaster = C_PartyInfo.GetLootMethod()
+  if method ~= Enum.LootMethod.Masterlooter then return nil end
   if raidMaster and IsInRaid() then return "raid" .. raidMaster end
   if partyMaster == 0 then return "player" end
   if partyMaster then return "party" .. partyMaster end
@@ -102,6 +91,7 @@ function private.hostUnit()
   if not IsInGroup() then return "player" end
   local ml = ns.reserves.MasterLooterUnit()
   if ml then return ml end
+  if IsInRaid() then return "raid1" end -- always the leader
   for _, unit in ipairs(private.groupUnits()) do
     if UnitIsGroupLeader(unit) then return unit end
   end
@@ -161,6 +151,7 @@ end
 
 function ns.reserves.GroupChatType()
   if not IsInGroup() then return nil end
+  if IsInGroup(LE_PARTY_CATEGORY_INSTANCE) then return "INSTANCE_CHAT" end
   return IsInRaid() and "RAID" or "PARTY"
 end
 
@@ -220,6 +211,12 @@ function ns.reserves.GetLists()
 end
 
 function private.storeList(list, source)
+  local held = private.store().lists[list.code]
+  -- a hidden list's share has no reserves, it never takes the place of a copy that has them
+  if list.stripped and held and not held.stripped then
+    ns.reserves.Log("kept our own copy of '%s', the shared one has no reserves", list.code)
+    return
+  end
   list.source = source
   list.receivedAt = GetServerTime()
   private.store().lists[list.code] = list
@@ -400,6 +397,7 @@ ns.reserves.RegisterGroupHandler(types.reservesListShare, function(data, sender)
     return
   end
   if cut then ns.reserves.Log("shared %s", cut) end
+  list.stripped = list.hidden or nil -- see ns.reservesFormat.ShareWire
   private.storeList(list, "share")
   ns.reserves.Log("received list '%s' from '%s' (%d reservers)", list.code, sender, #list.entries)
 end)
@@ -543,8 +541,23 @@ do
   end
 end
 
+-- a hidden list shared by the host before us has no reserves: rolls, rules and lists would treat every reserver as MS
+---@return string? message for the host, nil when the active list can be used
+function ns.reserves.StrippedListMessage()
+  local list = ns.reserves.GetActiveList()
+  if not (list and list.stripped) then return nil end
+  return sformat("Your copy of %s has no reserves, it was shared hidden. Paste it from the site first.", list.code)
+end
+
 do
   local announced = {} -- per session, a re-opened corpse fires LOOT_READY again
+  local inWindow = {} -- without a source guid there is nothing to remember a corpse by, so the open window
+  function ns.reserves.LOOT_CLOSED()
+    inWindow = {}
+    if ns.reserves.rolls then
+      ns.reserves.rolls.LOOT_CLOSED()
+    end
+  end
   -- called from the LOOT_READY loop in randomThings.lua
   function ns.reserves.OnLootWindow(items)
     if ns.reserves.rolls then
@@ -554,7 +567,6 @@ do
     local list = ns.reserves.GetActiveList()
     if not list then return end
     local fresh = {}
-    local inWindow = {} -- without a source guid there is nothing to remember a corpse by
     for _, item in ipairs(items) do
       local itemId = item.itemLink and tonumber(item.itemLink:match("item:(%d+)"))
       if itemId then
@@ -584,6 +596,10 @@ do
     if not slug then return end
     -- only our own group, and ourselves so the reply can be tried out alone
     if not ns.reserves.IsHost() then return end
+    if ns.reserves.StrippedListMessage() then
+      ns.reserves.LogOnce("whisper:stripped", "not answering !sr, our copy of the list has no reserves")
+      return
+    end
     local isSelf = slug == ns.helpers.NormalizeCharacterName(ns.me.name)
     if not isSelf and not (IsInGroup() and ns.reserves.ResolveSender(sender)) then return end
     if GetTime() - (lastAnswered[slug] or -cooldown) < cooldown then return end
@@ -604,6 +620,8 @@ function ns.reserves.PostMissing()
   if list.hidden and not ns.reserves.SeesHiddenReserves() then
     return false, "Only the raid leader sees who reserved on this list."
   end
+  local stripped = ns.reserves.StrippedListMessage()
+  if stripped then return false, stripped end
   local missing = ns.reservesFormat.FindMissing(list, ns.reserves.RosterNames())
   if #missing == 0 then
     return false, sformat("Everyone in the group has a reserve on %s.", list.code)
@@ -678,8 +696,14 @@ function ns.reserves.GROUP_ROSTER_UPDATE()
   private.groupChanged()
 end
 
-ns.DealAfterLoadingScreen("reservesStart", function()
-  -- a reload mid raid: the host tells the raid again, a raider asks for a list it is missing
+-- a new master looter becomes the host, the raid has to hear their list
+function ns.reserves.PARTY_LOOT_METHOD_CHANGED()
+  private.groupChanged()
+end
+
+-- a reload mid raid: the host tells the raid again, a raider asks for a list it is missing
+function ns.reserves.PLAYER_ENTERING_WORLD(isLogin, isReload)
+  if not (isLogin or isReload) then return end
   local store = private.store()
   ns.reservesFormat.PruneLists(store.lists, GetServerTime())
   if not IsInGroup() then return end
@@ -691,7 +715,7 @@ ns.DealAfterLoadingScreen("reservesStart", function()
       private.requestList(code)
     end
   end
-end)
+end
 
 -- "/wu sr ..." commands, the rest of /wu opens the window
 function ns.reserves.SlashCommand(args)

@@ -7,7 +7,7 @@ local DAY = 24 * 60 * 60
 local function loadDatabase(retail, existing)
   WowStub.reset({ now = NOW })
   if retail then _G.WOW_PROJECT_ID = _G.WOW_PROJECT_MAINLINE end
-  local ns = WowStub.load(WowStub.newNs(), { "enums.lua", "helpers.lua", "json.lua", "reservesFormat.lua" })
+  local ns = WowStub.load(WowStub.newNs(), { "enums.lua", "helpers.lua", "reservesFormat.lua" })
   ns.print = function() end
   ns.Debug = { print = function() end }
   ns.config.droptimizerKeepTime = 14 * DAY
@@ -35,26 +35,25 @@ describe("soft reserve stores in the saved variables", function()
     assert.is_nil(localData.reserves)
     assert.is_nil(localData.awards)
     assert.is_nil(localData.presence)
-    assert.is_nil(WowUtilsDB.options.plusOnes)
-    assert.is_nil(WowUtilsDB.options.autoAssign)
+    assert.is_nil(WowUtilsDB.options.reserves)
   end)
 
   it("back-fill auto assign off with no rules, and keep the rules once set", function()
     loadDatabase(false)
-    assert.same({ enabled = false, rules = {} }, WowUtilsDB.options.autoAssign)
+    assert.same({ enabled = false, rules = {} }, WowUtilsDB.options.reserves.autoAssign)
     local db = WowUtilsDB
-    db.options.autoAssign.rules[1] = { match = "quality", quality = 0, target = "self" }
+    db.options.reserves.autoAssign.rules[1] = { match = "quality", quality = 0, target = "self" }
     loadDatabase(false, db)
-    assert.same({ { match = "quality", quality = 0, target = "self" } }, WowUtilsDB.options.autoAssign.rules)
+    assert.same({ { match = "quality", quality = 0, target = "self" } }, WowUtilsDB.options.reserves.autoAssign.rules)
   end)
 
   it("back-fill the host's +1 option off, and keep it once set", function()
     loadDatabase(false)
-    assert.same({ orderMainSpec = false }, WowUtilsDB.options.plusOnes)
+    assert.same({ orderMainSpec = false }, WowUtilsDB.options.reserves.plusOnes)
     local db = WowUtilsDB
-    db.options.plusOnes.orderMainSpec = true
+    db.options.reserves.plusOnes.orderMainSpec = true
     loadDatabase(false, db)
-    assert.is_true(WowUtilsDB.options.plusOnes.orderMainSpec)
+    assert.is_true(WowUtilsDB.options.reserves.plusOnes.orderMainSpec)
   end)
 
   it("keep awards and presence where the desktop app reads them", function()

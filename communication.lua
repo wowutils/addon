@@ -9,11 +9,13 @@ local prefixes = {
   normal = "wowutilsS",
   updateChecker = "wowutilsDU",
   lowPrio = "wowutilsLP",
+  reserves = "wowutilsSR",
 }
 local msgPrioForPrexies = {
   [prefixes.normal] = "NORMAL",
   [prefixes.updateChecker] = "NORMAL",
   [prefixes.lowPrio] = "BULK",
+  [prefixes.reserves] = "ALERT", -- the raid is waiting on these, they don't queue behind guild syncs
 }
 local aceComms = LibStub("AceComm-3.0")
 local selfPartialGuids = {
@@ -34,38 +36,28 @@ ns.communication = {
 }
 local charDB = ns.database.GetCurrentCharDB()
 local allCharsDB = ns.database.GetAllCharsDB()
--- soft reserves are the only traffic on group channels, 1.0.12 and older drop anything but GUILD
-local groupMessageTypes = {
-  [ns.enums.addonMessagesTypes.reservesActive] = true,
-  [ns.enums.addonMessagesTypes.reservesListShare] = true,
-  [ns.enums.addonMessagesTypes.reservesListRequest] = true,
-  [ns.enums.addonMessagesTypes.reservesVersionPing] = true,
-  [ns.enums.addonMessagesTypes.reservesVersionPong] = true,
-  [ns.enums.addonMessagesTypes.rollStart] = true,
-  [ns.enums.addonMessagesTypes.rollChoice] = true,
-}
--- group types sent as cbor, the award and its undo flag it where they're sent
-local cborMessageTypes = {
-  [ns.enums.addonMessagesTypes.reservesListShare] = true,
-}
--- award and undo go to the guild, so every guildmate's file carries them to the bridge. still flagged
--- as cbor: unflagged, 1.0.12 and older split them on "@" and hand binary fragments to their parsers
-local awardType = ns.enums.addonMessagesTypes.reservesAward
-local undoType = ns.enums.addonMessagesTypes.reservesAwardUndo
--- the most each may carry, compressed then inflated. an undo is only an id and a time
-local guildReservesCaps = {
-  [awardType] = { payload = 2*1024, data = 4*1024 },
-  [undoType] = { payload = 256, data = 256 },
-}
-local groupDistributions = { RAID = true, PARTY = true, INSTANCE_CHAT = true }
--- a list share is a few KB, a crafted payload inflates once at most before maxGroupData drops it
-local maxGroupPayload = 16*1024
-local maxGroupData = 64*1024
+-- soft reserve messages, all on their own prefix: where each may come from, and the most it may carry
+-- compressed (payload) and inflated (data). awards go to the guild, so every guildmate's file carries them to the bridge
+local reservesMessages
+do
+  local t = ns.enums.addonMessagesTypes
+  local group = { RAID = true, PARTY = true, INSTANCE_CHAT = true }
+  local guild = { GUILD = true }
+  local function inGroup() return { channels = group, payload = 16*1024, data = 64*1024 } end
+  reservesMessages = {
+    [t.reservesActive] = inGroup(),
+    [t.reservesListShare] = inGroup(),
+    [t.reservesListRequest] = inGroup(),
+    [t.reservesVersionPing] = inGroup(),
+    [t.reservesVersionPong] = inGroup(),
+    [t.rollStart] = inGroup(),
+    [t.rollChoice] = inGroup(),
+    [t.reservesAward] = { channels = guild, payload = 2*1024, data = 4*1024 },
+    [t.reservesAwardUndo] = { channels = guild, payload = 256, data = 256 },
+  }
+end
 ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, sender)
-  if channel ~= "GUILD" then
-    -- group channels carry soft reserve types only, a client without reserves doesn't even decompress them
-    if not (ns.reserves and groupDistributions[channel] and groupMessageTypes[msg:sub(1, 1)]) then return end
-  end
+  if channel ~= "GUILD" then return end -- only accept messages from guild chat for now
   if UnitIsUnit("player", sender) then return end
   local uncompressedData, compressedData = strsplit("@", msg, 2)
   local msgType, dbVersion, configVersion, isCbor, idType, id = uncompressedData:match("^(.)(...)(...)(.)(.)(.-)$")
@@ -75,26 +67,6 @@ ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, s
   if not (dbVersion and configVersion and idType and id) then
     -- debug only, otherwise anyone in the guild could pop errors for everyone with a broken message
     ns.Debug.print("Invalid message format from '%s': %s", sender, msg)
-    return
-  end
-  if groupMessageTypes[msgType] then
-    if channel == "GUILD" then return end -- never sent there, don't let it reach the guild data handlers
-    if type(compressedData) ~= "string" or #compressedData > maxGroupPayload then
-      ns.Debug.print("dropping an oversized group message from '%s' (#%s)", sender, compressedData and #compressedData or 0)
-      return
-    end
-    private.dispatchReserves(msgType, compressedData, maxGroupData, configVersion, dbVersion, id, channel, sender)
-    return
-  end
-  local caps = guildReservesCaps[msgType]
-  if caps then
-    -- a client without reserves (retail) doesn't decompress it
-    if not ns.reserves then return end
-    if type(compressedData) ~= "string" or #compressedData > caps.payload then
-      ns.Debug.print("dropping an oversized '%s' message from '%s' (#%s)", msgType, sender, compressedData and #compressedData or 0)
-      return
-    end
-    private.dispatchReserves(msgType, compressedData, caps.data, configVersion, dbVersion, idType == "S" and id or nil, channel, sender)
     return
   end
   if msgType == ns.enums.addonMessagesTypes.fullCharacterSyncRequest then
@@ -138,9 +110,7 @@ ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, s
     local dataString = private.prepString(compressedData, false)
     if not dataString then return end
     local dataType = dataString:sub(1, 1)
-    if ns.mapping.IsReservesDataType(dataType) then
-      ns.Debug.print("dropping soft reserve data type '%s' in a '%s' message from '%s'", dataType, msgType, sender)
-    elseif ns.mapping.toRealData[dataType] then
+    if ns.mapping.toRealData[dataType] then
       ns.mapping.toRealData[dataType](configVersion, dbVersion, dataString:sub(2), nil, id, channel, sender)
     elseif ns.debugMode then
       geterrorhandler()("No handler found for data type: " .. dataType)
@@ -169,25 +139,29 @@ ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, s
   if not dataString then return end
   for _, dataStr in pairs({ strsplit("@", dataString) }) do
     local dataType = dataStr:sub(1, 1)
-    if ns.mapping.IsReservesDataType(dataType) then
-      ns.Debug.print("dropping soft reserve data type '%s' in a '%s' message from '%s'", dataType, msgType, sender)
-    elseif ns.mapping.toRealData[dataType] then
+    if ns.mapping.toRealData[dataType] then
       ns.mapping.toRealData[dataType](configVersion, dbVersion, dataStr:sub(2), nil, fullGuid, channel, sender)
     else -- most likely a data type added in a newer version, don't throw at users who haven't updated yet
       ns.Debug.print("No handler found for data type: '%s'", dataType)
     end
   end
 end
--- only the data type its message type carries reaches the parser
-function private.dispatchReserves(msgType, compressedData, maxData, configVersion, dbVersion, key, channel, sender)
-  local dataString = private.prepString(compressedData, false)
-  if not dataString or #dataString > maxData then return end
-  local dataType = dataString:sub(1, 1)
-  if dataType ~= ns.mapping.reservesDataTypes[msgType] then
-    ns.Debug.print("dropping a '%s' message carrying data type '%s' from '%s'", msgType, dataType, sender)
+-- each type only from where it's sent, and only the data type it carries reaches the parser
+ns.communication.msgHandlers[prefixes.reserves] = function(prefix, msg, channel, sender)
+  if not ns.reserves or UnitIsUnit("player", sender) then return end
+  local header, compressedData = strsplit("@", msg, 2)
+  local msgType, dbVersion, configVersion, _, idType, id = header:match("^(.)(...)(...)(.)(.)(.-)$")
+  local limits = reservesMessages[msgType]
+  if not (limits and limits.channels[channel]) then return end
+  if type(compressedData) ~= "string" or #compressedData > limits.payload then
+    ns.Debug.print("dropping an oversized '%s' message from '%s'", msgType, sender)
     return
   end
-  ns.mapping.toRealData[dataType](configVersion, dbVersion, dataString:sub(2), nil, key, channel, sender)
+  local dataString = private.prepString(compressedData, false)
+  if not dataString or #dataString > limits.data then return end
+  local dataType = dataString:sub(1, 1)
+  if dataType ~= ns.mapping.reservesDataTypes[msgType] then return end
+  ns.mapping.reservesToRealData[dataType](tonumber(configVersion), tonumber(dbVersion), dataString:sub(2), nil, idType == "S" and id or nil, channel, sender)
 end
 ns.communication.msgHandlers[prefixes.lowPrio] = ns.communication.msgHandlers[prefixes.normal] -- just use same handler, functionality is the same (at least for now)
 if ns.hasDataAddon then
@@ -262,7 +236,7 @@ private.groupChannels = {
   --[ns.enums.chatChannels.instance] = true,
   --[ns.enums.chatChannels.party] = true,
   --[ns.enums.chatChannels.raid] = true,
-  [ns.enums.chatChannels.group] = true, -- soft reserve types only, see groupMessageTypes
+  [ns.enums.chatChannels.group] = true, -- soft reserves only, see reservesMessages
 }
 function private.confimChannel(prefChannel)
   prefChannel = prefChannel:lower()
@@ -271,12 +245,7 @@ function private.confimChannel(prefChannel)
   end
   if private.groupChannels[prefChannel] then
     if not IsInGroup() then return nil end
-    -- the instance group category may not exist on every client, without it there is no instance chat
-    local inInstanceGroup = LE_PARTY_CATEGORY_INSTANCE and IsInGroup(LE_PARTY_CATEGORY_INSTANCE)
-    if LE_PARTY_CATEGORY_INSTANCE == nil and ns.reserves then
-      ns.reserves.LogOnce("noInstanceCategory", "LE_PARTY_CATEGORY_INSTANCE doesn't exist, group messages go to raid or party")
-    end
-    return inInstanceGroup and "instance_chat" or IsInRaid() and "raid" or "party"
+    return IsInGroup(LE_PARTY_CATEGORY_INSTANCE) and "instance_chat" or IsInRaid() and "raid" or "party"
   end
   geterrorhandler()("No channel found for" .. prefChannel)
 end
@@ -366,6 +335,9 @@ end)
 function private.getCorrectPrefixForType(addonMessagesType)
   if addonMessagesType == ns.enums.addonMessagesTypes.updateCheckForDesktopAppUsers then
     return prefixes.updateChecker
+  end
+  if reservesMessages[addonMessagesType] then
+    return prefixes.reserves
   end
   -- TEMP: Chomp raises ChatThrottleLib's burst/rate values, so a second lane running in parallel makes CTL
   -- send more than the client allows (chat msg errors). Everything goes over the normal prefix until that's sorted.
@@ -545,12 +517,19 @@ end
 ---@param payload string
 ---@param channel string
 function private.sendNow(entry, payload, channel)
-  local lane = lanes[entry.prefix]
-  lane.current = entry
-  lane.since = GetTime()
+  local limits = entry.prefix == prefixes.reserves and reservesMessages[entry.addonMessageType]
+  local dataLength = #payload
   if entry.prefix ~= prefixes.updateChecker then
     payload = private.prepString(payload, true)
   end
+  -- the raid would drop it unread
+  if limits and (dataLength > limits.data or #payload > limits.payload) then
+    ns.reserves.Log("not sending '%s', %d bytes is more than anyone reads", entry.addonMessageType, #payload)
+    return
+  end
+  local lane = lanes[entry.prefix]
+  lane.current = entry
+  lane.since = GetTime()
   aceComms:SendCommMessage(entry.prefix, private.addVersionsToCompressedString(entry.addonMessageType, payload, entry.target, entry.isCbor), channel, nil, msgPrioForPrexies[entry.prefix], private.onChunkSent, entry)
 end
 
@@ -971,22 +950,21 @@ do
   end
 end
 
--- same prefix and queue as the rest, a second prefix would race the first through ChatThrottleLib
 function ns.communication.SendGroupMessage(addonMessagesType, msgOrBuilder, opts)
-  assert(groupMessageTypes[addonMessagesType], "not a group message type")
+  assert(reservesMessages[addonMessagesType] and not reservesMessages[addonMessagesType].channels.GUILD, "not a group message type")
   if not IsInGroup() then return end
-  private.sendAddonMessage(addonMessagesType, msgOrBuilder, ns.enums.chatChannels.group, nil, cborMessageTypes[addonMessagesType] == true, opts)
+  private.sendAddonMessage(addonMessagesType, msgOrBuilder, ns.enums.chatChannels.group, nil, false, opts)
 end
 
 -- keyed by the award id, so awards handed out together each go out
 function ns.communication.SendAward(awardId, payload)
   if not IsInGuild() then return end
-  private.sendAddonMessage(awardType, payload, ns.enums.chatChannels.guild, nil, true, { subKey = awardId })
+  private.sendAddonMessage(ns.enums.addonMessagesTypes.reservesAward, payload, ns.enums.chatChannels.guild, nil, false, { subKey = awardId })
 end
 
 function ns.communication.SendAwardUndo(awardId, payload)
   if not IsInGuild() then return end
-  private.sendAddonMessage(undoType, payload, ns.enums.chatChannels.guild, nil, true, { subKey = awardId })
+  private.sendAddonMessage(ns.enums.addonMessagesTypes.reservesAwardUndo, payload, ns.enums.chatChannels.guild, nil, false, { subKey = awardId })
 end
 
 function ns.communication.guildStatusUpdate()
@@ -996,6 +974,10 @@ end
 for k, v in pairs(prefixes) do
   if k == "updateChecker" then
     if ns.hasDataAddon then
+      aceComms:RegisterComm(v, ns.communication.msgHandlers[v])
+    end
+  elseif k == "reserves" then
+    if ns.IsForever then
       aceComms:RegisterComm(v, ns.communication.msgHandlers[v])
     end
   else

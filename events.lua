@@ -201,7 +201,9 @@ end
 
 ns.events.eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 function ns.events.PLAYER_ENTERING_WORLD(...)
-
+  if ns.reserves then
+    ns.reserves.PLAYER_ENTERING_WORLD(...)
+  end
 end
 
 ns.events.eventFrame:RegisterEvent("UPDATE_INSTANCE_INFO")
@@ -345,9 +347,13 @@ if ns.IsForever then
   function ns.events.GROUP_ROSTER_UPDATE(...)
     ns.reserves.GROUP_ROSTER_UPDATE(...)
   end
+  ns.events.eventFrame:RegisterEvent("PARTY_LOOT_METHOD_CHANGED")
+  function ns.events.PARTY_LOOT_METHOD_CHANGED(...)
+    ns.reserves.PARTY_LOOT_METHOD_CHANGED(...)
+  end
   ns.events.eventFrame:RegisterEvent("LOOT_CLOSED")
   function ns.events.LOOT_CLOSED(...)
-    ns.reserves.rolls.LOOT_CLOSED(...)
+    ns.reserves.LOOT_CLOSED(...)
   end
   ns.events.eventFrame:RegisterEvent("LOOT_SLOT_CLEARED")
   function ns.events.LOOT_SLOT_CLEARED(...)

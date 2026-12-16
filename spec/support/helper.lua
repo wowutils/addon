@@ -5,6 +5,12 @@
 
 local zlib = require("zlib")
 
+-- the client's JSON is C code, the specs use a pure lua one. an empty table goes out as {}, the shape
+-- the client can't be trusted to avoid, so anything that needs an empty array has to write it itself
+local json = {}
+assert(loadfile("spec/support/json.lua"))("wowutils", json)
+json = json.json
+
 local WowStub = {}
 _G.WowStub = WowStub
 
@@ -201,7 +207,7 @@ local function unitKey(unitOrName)
 end
 
 ---Fresh globals for one spec. opts.units maps unit tokens to {first, last}.
----@param opts {now:number?, units:table?, inGroup:boolean?, inRaid:boolean?, noInstanceCategory:boolean?, secret:table?, faction:string?}?
+---@param opts {now:number?, units:table?, inGroup:boolean?, inRaid:boolean?, inInstanceGroup:boolean?, noInstanceCategory:boolean?, secret:table?, faction:string?, masterLooterRaidIndex:number?}?
 function WowStub.reset(opts)
   opts = opts or {}
   WowStub.now = opts.now or 1765310400
@@ -229,6 +235,13 @@ function WowStub.reset(opts)
   _G.Enum = {
     CompressionMethod = { Deflate = 0, Zlib = 1 },
     CompressionLevel = { Default = 0, OptimizeForSpeed = 1, OptimizeForSize = 2 },
+    LootMethod = { Freeforall = 0, Roundrobin = 1, Masterlooter = 2, Group = 3, Needbeforegreed = 4, Personal = 5 },
+  }
+  _G.C_PartyInfo = {
+    GetLootMethod = function()
+      if opts.masterLooterRaidIndex then return Enum.LootMethod.Masterlooter, nil, opts.masterLooterRaidIndex end
+      return Enum.LootMethod.Group
+    end,
   }
   _G.C_EncodingUtil = {
     CompressString = function(data, method)
@@ -251,6 +264,14 @@ function WowStub.reset(opts)
     DeserializeCBOR = function(s)
       local value, pos = decodeCbor(s, 1)
       if pos <= #s then error("cbor stub: trailing data") end
+      return value
+    end,
+    SerializeJSON = function(value)
+      return (json.Encode(value):gsub("%[%]", "{}"))
+    end,
+    DeserializeJSON = function(s)
+      local value, err = json.Decode(s)
+      if err then error(err) end
       return value
     end,
   }
@@ -287,7 +308,7 @@ function WowStub.reset(opts)
   end
   _G.IsInGuild = function() return true end
   _G.IsInGroup = function(category)
-    if category ~= nil then return false end -- never in an instance group
+    if category ~= nil then return opts.inInstanceGroup or false end
     return opts.inGroup or false
   end
   _G.IsInRaid = function() return opts.inRaid or false end
@@ -306,6 +327,31 @@ function tostringAll(...)
   local out = {}
   for i = 1, select("#", ...) do out[i] = tostring((select(i, ...))) end
   return unpack(out)
+end
+
+---The client lists a raid's leader as raid1. A spec names the leader by the token it wrote the roster
+---with, this moves that member to raid1 and raid1's member to their slot, with the master looter index
+---and the aliases that point at either.
+---@return table? units
+---@return string? leader
+---@return number? masterLooterRaidIndex
+---@return table? aliases
+function WowStub.leaderFirst(opts)
+  local units, leader, mlIndex, aliases = opts.units, opts.leader, opts.masterLooterRaidIndex, opts.aliases
+  if not (opts.inRaid and units and leader and leader:match("^raid%d+$") and leader ~= "raid1") then
+    return units, leader, mlIndex, aliases
+  end
+  local swap = { raid1 = leader, [leader] = "raid1" }
+  local moved = {}
+  for token, name in pairs(units) do moved[swap[token] or token] = name end
+  local leaderIndex = tonumber(leader:match("%d+"))
+  if mlIndex == 1 then mlIndex = leaderIndex elseif mlIndex == leaderIndex then mlIndex = 1 end
+  local movedAliases
+  if aliases then
+    movedAliases = {}
+    for alias, token in pairs(aliases) do movedAliases[alias] = swap[token] or token end
+  end
+  return moved, "raid1", mlIndex, movedAliases
 end
 
 ---A fresh ns with the Forever config the reserve code reads.
@@ -333,7 +379,7 @@ end
 ---@param channel string? RAID by default
 ---@param key string? the header's id
 function WowStub.receive(ns, data, sender, channel, key)
-  ns.mapping.toRealData[data:sub(1, 1)](1, 1, data:sub(2), nil, key, channel or "RAID", sender)
+  ns.mapping.reservesToRealData[data:sub(1, 1)](1, 1, data:sub(2), nil, key, channel or "RAID", sender)
 end
 
 ---Runs addon files in order against one ns, as the client does with the toc.

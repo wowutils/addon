@@ -1438,7 +1438,7 @@ local function GetListDetails(list)
   if list.source == "share" then tinsert(details, "shared by the raid leader") end
   if list.source == "paste" then tinsert(details, "pasted") end
   if list.hidden and not ns.reserves.SeesHiddenReserves() then
-    tinsert(details, "other reserves stay hidden until the raid is over")
+    tinsert(details, "other reserves stay hidden until the item drops")
     -- a raid share of a hidden list carries nobody's reserves, the host answers !sr with ours
     if #list.entries == 0 then tinsert(details, "whisper !sr to the raid leader to see yours") end
   end
@@ -1960,7 +1960,8 @@ function GUI:CreateRollWindow()
     row.roll = CreateButton(row, "Roll", 56, 18)
     row.roll:SetPoint("RIGHT", row, "RIGHT", -6, 0)
     row.roll:SetScript("OnClick", function()
-      local ok, message = ns.reserves.rolls.StartRoll(row.link, seconds:GetNumber())
+      -- an empty box rolls for the default, not the shortest roll
+      local ok, message = ns.reserves.rolls.StartRoll(row.link, seconds:GetText() ~= "" and seconds:GetNumber() or nil)
       SetStatus(status, message, not ok and COLORS.warning or nil)
     end)
   end
@@ -1974,8 +1975,10 @@ function GUI:CreateRollWindow()
     row.give = CreateButton(row, "Give", 50, 18)
     row.give:SetPoint("RIGHT", row, "RIGHT", -6, 0)
     row.give:SetScript("OnClick", function()
-      local award, message = ns.reserves.rolls.AwardRoll(row.slug)
-      if award then
+      local award, message, giving = ns.reserves.rolls.AwardRoll(row.slug)
+      if giving then
+        SetStatus(status, message, COLORS.accent)
+      elseif award then
         -- a message with an award means the host still hands the item over
         SetStatus(status, message or sformat("%s goes to %s.", award.itemLink, award.winner), message and COLORS.warning or COLORS.accent)
       else
@@ -2225,8 +2228,8 @@ local function GetQualityText(quality)
 end
 
 function GUI:CreateLootOptions(parent)
-  local plusOnes = WowUtilsDB.options.plusOnes
-  local autoAssign = WowUtilsDB.options.autoAssign
+  local plusOnes = WowUtilsDB.options.reserves.plusOnes
+  local autoAssign = WowUtilsDB.options.reserves.autoAssign
 
   local orderMainSpec = CreateCheckbox(parent, "Main spec rolls favour fewer +1s", function(checked)
     plusOnes.orderMainSpec = checked

@@ -212,9 +212,30 @@ function ns.reservesFormat.ShareWire(list)
   return wire
 end
 
+-- sorted keys, so the host's copy and the one a raider parsed always give the same bytes
+local function canonical(value, out)
+  if type(value) ~= "table" then
+    tinsert(out, tostring(value))
+    return
+  end
+  local keys = {}
+  for k in pairs(value) do tinsert(keys, k) end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  tinsert(out, "{")
+  for _, k in ipairs(keys) do
+    tinsert(out, tostring(k))
+    tinsert(out, "=")
+    canonical(value[k], out)
+    tinsert(out, ";")
+  end
+  tinsert(out, "}")
+end
+
 -- raiders already holding the same copy don't ask again. not a security measure, anyone can compute it
 function ns.reservesFormat.Fingerprint(list)
-  local str = ns.json.Encode(ns.reservesFormat.ShareWire(list))
+  local out = {}
+  canonical(ns.reservesFormat.ShareWire(list), out)
+  local str = table.concat(out)
   local a, b = 1, 0 -- adler-32 style, in plain arithmetic since bit ops are 32 bit only
   for i = 1, #str do
     a = (a + strbyte(str, i)) % 65521
@@ -258,8 +279,9 @@ function ns.reservesFormat.DecodeListString(str)
   if not ok or type(json) ~= "string" or #json > ns.reservesFormat.maxListBytes then
     return nil, "That reserve list string is damaged."
   end
-  local raw = ns.json.Decode(json)
-  local list, err, cut = ns.reservesFormat.ParseList(raw)
+  local raw
+  ok, raw = pcall(C_EncodingUtil.DeserializeJSON, json)
+  local list, err, cut = ns.reservesFormat.ParseList(ok and raw or nil)
   if not list then
     return nil, sformat("That reserve list string is damaged (%s).", err or "unknown")
   end
@@ -267,7 +289,7 @@ function ns.reservesFormat.DecodeListString(str)
 end
 
 function ns.reservesFormat.EncodeListString(list)
-  local compressed = C_EncodingUtil.CompressString(ns.json.Encode(ns.reservesFormat.ToWire(list)), Enum.CompressionMethod.Zlib)
+  local compressed = C_EncodingUtil.CompressString(C_EncodingUtil.SerializeJSON(ns.reservesFormat.ToWire(list)), Enum.CompressionMethod.Zlib)
   return sformat("WUL%d:%s", ns.reservesFormat.listStringVersion, C_EncodingUtil.EncodeBase64(compressed))
 end
 
@@ -762,6 +784,18 @@ function ns.reservesFormat.SortedRolls(session, plusOnes)
   return rolls
 end
 
+-- the rolls level with the first by the same order SortedRolls gave them, a tie the host settles
+function ns.reservesFormat.TiedTop(sorted, plusOnes)
+  local top, tied = sorted[1], {}
+  local rank = ns.reservesFormat.rollTypeRank
+  for _, roll in ipairs(sorted) do
+    if rank[roll.rollType] ~= rank[top.rollType] or ns.reservesFormat.RollTotal(roll) ~= ns.reservesFormat.RollTotal(top) then break end
+    if plusOnes and roll.rollType == "MS" and (plusOnes[roll.slug] or 0) ~= (plusOnes[top.slug] or 0) then break end
+    tinsert(tied, roll)
+  end
+  return tied
+end
+
 -- "SR 87 +20"
 function ns.reservesFormat.RollText(roll)
   return sformat("%s %d%s", roll.rollType, roll.roll, bonusText(roll.bonus))
@@ -1149,9 +1183,15 @@ function ns.reservesFormat.BuildResults(awards, listCode, presence)
   return { v = ns.reservesFormat.resultsStringVersion, listCode = listCode, awards = wire, present = present }
 end
 
--- needs C_EncodingUtil, only call it after load
+-- the site wants awards and present as arrays even when empty, and SerializeJSON can't tell an empty list
+-- from an empty map, so the outer object is written here. needs C_EncodingUtil, only call it after load
 function ns.reservesFormat.EncodeResultsString(results)
-  local compressed = C_EncodingUtil.CompressString(ns.json.Encode(results), Enum.CompressionMethod.Zlib)
+  local function array(t) return #t > 0 and C_EncodingUtil.SerializeJSON(t) or "[]" end
+  local fields = { sformat('"v":%d', results.v), '"awards":' .. array(results.awards) }
+  if results.listCode then tinsert(fields, '"listCode":' .. C_EncodingUtil.SerializeJSON(results.listCode)) end
+  if results.present then tinsert(fields, '"present":' .. array(results.present)) end
+  local json = "{" .. table.concat(fields, ",") .. "}"
+  local compressed = C_EncodingUtil.CompressString(json, Enum.CompressionMethod.Zlib)
   return sformat("WUR%d:%s", ns.reservesFormat.resultsStringVersion, C_EncodingUtil.EncodeBase64(compressed))
 end
 
@@ -1174,8 +1214,9 @@ function ns.reservesFormat.DecodeResultsString(str)
   local json
   ok, json = pcall(C_EncodingUtil.DecompressString, compressed, Enum.CompressionMethod.Zlib)
   if not ok or type(json) ~= "string" or #json > ns.reservesFormat.maxResultsBytes then return nil, damaged end
-  local raw = ns.json.Decode(json)
-  if type(raw) ~= "table" or type(raw.awards) ~= "table" then return nil, damaged end
+  local raw
+  ok, raw = pcall(C_EncodingUtil.DeserializeJSON, json)
+  if not ok or type(raw) ~= "table" or type(raw.awards) ~= "table" then return nil, damaged end
   if (tonumber(raw.v) or 0) > ns.reservesFormat.resultsStringVersion then
     return nil, "Update the WowUtils addon to read these results."
   end

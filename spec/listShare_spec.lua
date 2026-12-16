@@ -4,7 +4,7 @@
 
 local function newAddon(opts)
   WowStub.reset(opts)
-  local ns = WowStub.load(WowStub.newNs(), { "enums.lua", "helpers.lua", "json.lua", "reservesFormat.lua" })
+  local ns = WowStub.load(WowStub.newNs(), { "enums.lua", "helpers.lua", "reservesFormat.lua" })
   ns.me = { guid = "Player-6000-0A1B2C3D", partialGuid = "6000-0A1B2C3D", name = "Me Self" }
   ns.hasDataAddon = false
   ns.restrictedAddonMessages = false
@@ -21,6 +21,7 @@ local function newAddon(opts)
         table.insert(ns.received, { msgType = msgType, data = data, channel = channel, sender = sender })
       end,
       LogOnce = function(key, str) table.insert(ns.logged, str) end,
+      Log = function(str) table.insert(ns.logged, str) end,
       OnGuildAward = function(data, sender, sourceId)
         table.insert(ns.received, { msgType = "X", data = data, channel = "GUILD", sender = sender, sourceId = sourceId })
       end,
@@ -94,7 +95,7 @@ describe("raid list share", function()
 
     assert.is_true(#ns.wire > 1, "a 40 raider list should not fit one addon message")
     for _, message in ipairs(ns.wire) do
-      assert.equals("wowutilsS", message.prefix)
+      assert.equals("wowutilsSR", message.prefix)
       assert.equals("raid", message.distribution)
       assert.is_true(#message.text <= 255)
     end
@@ -131,31 +132,15 @@ describe("raid list share", function()
     local ns = newAddon({ inGroup = true, inRaid = true })
     local list = bigList(ns)
     local payload = ns.mapping.GetMsgData(ns.enums.context.reservesListShare, list)
-    ns.communication.msgHandlers.wowutilsS("wowutilsS", ns.encodeMessage("T", payload, "009009", true), "RAID", "Host Leader")
+    ns.communication.msgHandlers.wowutilsSR("wowutilsSR", ns.encodeMessage("T", payload, "009009", true), "RAID", "Host Leader")
     assert.equals(1, #ns.received)
     assert.same(list, (ns.reservesFormat.ParseList(ns.received[1].data)))
-  end)
-
-  it("flags the list share as cbor in the header", function()
-    local ns = newAddon({ inGroup = true, inRaid = true })
-    local list = assert(ns.reservesFormat.ParseList({ code = "K7Q2MX", entries = { { name = "Tamsin Vale", items = { { itemId = 17078, bonus = 0 } } } }, hard = {} }))
-    ns.communication.SendGroupMessage(ns.enums.addonMessagesTypes.reservesListShare, ns.mapping.GetMsgData(ns.enums.context.reservesListShare, list))
-    assert.equals(1, #ns.wire)
-    assert.matches("^T0010011", ns.wire[1].text)
   end)
 
   it("sends nothing while out of a group", function()
     local ns = newAddon({ inGroup = false })
     ns.communication.SendGroupMessage(ns.enums.addonMessagesTypes.reservesActive, "K7Q2MX^abc")
     assert.equals(0, #ns.wire)
-  end)
-
-  it("works on a client without the instance group category", function()
-    local ns = newAddon({ inGroup = true, inRaid = true, noInstanceCategory = true, debugMode = true })
-    ns.communication.SendGroupMessage(ns.enums.addonMessagesTypes.reservesActive, "K7Q2MX^abc")
-    assert.equals(1, #ns.wire)
-    assert.equals("raid", ns.wire[1].distribution)
-    assert.equals(1, #ns.logged)
   end)
 
   it("keeps guild types off group channels", function()
@@ -173,11 +158,11 @@ describe("raid list share", function()
 
   it("keeps group types off the guild channel", function()
     local ns = newAddon({ inGroup = true, inRaid = true })
-    local handler = ns.communication.msgHandlers.wowutilsS
+    local handler = ns.communication.msgHandlers.wowutilsSR
     local message = ns.encodeMessage("S", "TK7Q2MX^abc")
-    handler("wowutilsS", message, "GUILD", "Someone Else")
+    handler("wowutilsSR", message, "GUILD", "Someone Else")
     assert.equals(0, #ns.received)
-    handler("wowutilsS", message, "RAID", "Someone Else") -- the same message where it belongs
+    handler("wowutilsSR", message, "RAID", "Someone Else") -- the same message where it belongs
     assert.equals(1, #ns.received)
     assert.same({ code = "K7Q2MX", fingerprint = "abc" }, ns.received[1].data)
   end)
@@ -186,15 +171,15 @@ describe("raid list share", function()
     local ns = newAddon({ inGroup = true, inRaid = true })
     local reachedGuildData = 0
     ns.mapping.toRealData.A = function() reachedGuildData = reachedGuildData + 1 end
-    ns.communication.msgHandlers.wowutilsS("wowutilsS", ns.encodeMessage("S", "A1?data"), "RAID", "Someone Else")
-    ns.communication.msgHandlers.wowutilsS("wowutilsS", ns.encodeMessage("S", "UK7Q2MX"), "RAID", "Someone Else")
+    ns.communication.msgHandlers.wowutilsSR("wowutilsSR", ns.encodeMessage("S", "A1?data"), "RAID", "Someone Else")
+    ns.communication.msgHandlers.wowutilsSR("wowutilsSR", ns.encodeMessage("S", "UK7Q2MX"), "RAID", "Someone Else")
     assert.equals(0, reachedGuildData)
     assert.same({}, ns.received)
   end)
 
   it("doesn't inflate group messages on a client without soft reserves", function()
     local ns = newAddon({ inGroup = true, inRaid = true, retail = true })
-    ns.communication.msgHandlers.wowutilsS("wowutilsS", ns.encodeMessage("T", "{}"), "RAID", "Someone Else")
+    ns.communication.msgHandlers.wowutilsSR("wowutilsSR", ns.encodeMessage("T", "{}"), "RAID", "Someone Else")
     assert.equals(0, ns.inflated)
   end)
 
@@ -202,7 +187,7 @@ describe("raid list share", function()
     local ns = newAddon({ inGroup = true, inRaid = true })
     local message = ns.encodeMessage("T", string.rep("a", 70000))
     assert.is_true(#message < 16 * 1024)
-    ns.communication.msgHandlers.wowutilsS("wowutilsS", message, "RAID", "Someone Else")
+    ns.communication.msgHandlers.wowutilsSR("wowutilsSR", message, "RAID", "Someone Else")
     assert.equals(1, ns.inflated)
     assert.equals(0, #ns.received)
   end)
@@ -213,7 +198,8 @@ describe("raid list share", function()
     ns.communication.SendAward(award.id, ns.mapping.GetMsgData(ns.enums.context.reservesAward, award))
     assert.equals(1, #ns.wire)
     assert.equals("guild", ns.wire[1].distribution)
-    assert.matches("^X0010011", ns.wire[1].text) -- flagged as cbor
+    assert.equals("wowutilsSR", ns.wire[1].prefix)
+    assert.matches("^X0010010", ns.wire[1].text)
     ns.deliver("Host Leader")
     assert.same({ { msgType = "X", data = award, channel = "GUILD", sender = "Host Leader", sourceId = "6000-0A1B2C3D" } }, ns.received)
   end)
@@ -235,7 +221,8 @@ describe("raid list share", function()
     ns.communication.SendAwardUndo(award.id, ns.mapping.GetMsgData(ns.enums.context.reservesAwardUndo, award))
     assert.equals(1, #ns.wire)
     assert.equals("guild", ns.wire[1].distribution)
-    assert.matches("^a0010011", ns.wire[1].text) -- flagged as cbor
+    assert.equals("wowutilsSR", ns.wire[1].prefix)
+    assert.matches("^a0010010", ns.wire[1].text)
     ns.deliver("Host Leader")
     assert.same({ { msgType = "a", data = { id = award.id, undone = 1765313060 }, channel = "GUILD", sender = "Host Leader", sourceId = "6000-0A1B2C3D" } }, ns.received)
   end)
@@ -245,15 +232,15 @@ describe("raid list share", function()
     local payload = ns.mapping.GetMsgData(ns.enums.context.reservesAwardUndo, { id = "Player-6000-0B0B0B0B:1765313000:17078:1", undone = 1765313060 })
     assert.matches("^b", payload)
     local reachedParser = 0
-    local parser = ns.mapping.toRealData.b
-    ns.mapping.toRealData.b = function(...)
+    local parser = ns.mapping.reservesToRealData.b
+    ns.mapping.reservesToRealData.b = function(...)
       reachedParser = reachedParser + 1
       return parser(...)
     end
     local handler = ns.communication.msgHandlers.wowutilsS
     handler("wowutilsS", ns.encodeMessage("A", payload, nil, true), "GUILD", "Someone Else") -- the cbor path
     handler("wowutilsS", ns.encodeMessage("A", "~unknown@" .. payload), "GUILD", "Someone Else") -- the @ split
-    handler("wowutilsS", ns.encodeMessage("X", payload, nil, true), "GUILD", "Someone Else") -- the award's own type
+    ns.communication.msgHandlers.wowutilsSR("wowutilsSR", ns.encodeMessage("X", payload), "GUILD", "Someone Else") -- the award's type
     assert.equals(0, reachedParser)
     assert.same({}, ns.received)
   end)
@@ -261,15 +248,15 @@ describe("raid list share", function()
   it("keeps undos off group channels and drops an oversized one before inflating it", function()
     local ns = newAddon({ inGroup = true, inRaid = true })
     local payload = ns.mapping.GetMsgData(ns.enums.context.reservesAwardUndo, { id = "Player-6000-0B0B0B0B:1765313000:17078:1", undone = 1765313060 })
-    ns.communication.msgHandlers.wowutilsS("wowutilsS", ns.encodeMessage("a", payload, nil, true), "RAID", "Someone Else")
-    ns.communication.msgHandlers.wowutilsS("wowutilsS", "a0010011S6000-0B0B0B0B@" .. string.rep("A", 300), "GUILD", "Someone Else")
+    ns.communication.msgHandlers.wowutilsSR("wowutilsSR", ns.encodeMessage("a", payload, nil, true), "RAID", "Someone Else")
+    ns.communication.msgHandlers.wowutilsSR("wowutilsSR", "a0010011S6000-0B0B0B0B@" .. string.rep("A", 300), "GUILD", "Someone Else")
     assert.equals(0, ns.inflated)
     assert.same({}, ns.received)
   end)
 
   it("keeps awards off group channels", function()
     local ns = newAddon({ inGroup = true, inRaid = true })
-    ns.communication.msgHandlers.wowutilsS("wowutilsS", ns.encodeMessage("X", "{}"), "RAID", "Someone Else")
+    ns.communication.msgHandlers.wowutilsSR("wowutilsSR", ns.encodeMessage("X", "{}"), "RAID", "Someone Else")
     assert.same({}, ns.received)
   end)
 
@@ -277,7 +264,7 @@ describe("raid list share", function()
     local ns = newAddon({ inGroup = true, inRaid = true, retail = true })
     local reachedGuildData = 0
     ns.mapping.toRealData["{"] = function() reachedGuildData = reachedGuildData + 1 end
-    ns.communication.msgHandlers.wowutilsS("wowutilsS", ns.encodeMessage("X", "{}"), "GUILD", "Someone Else")
+    ns.communication.msgHandlers.wowutilsSR("wowutilsSR", ns.encodeMessage("X", "{}"), "GUILD", "Someone Else")
     assert.equals(0, ns.inflated)
     assert.equals(0, reachedGuildData)
   end)
@@ -285,12 +272,12 @@ describe("raid list share", function()
   it("drops an oversized award before inflating it", function()
     local ns = newAddon({ inGroup = true, inRaid = true })
     local message = "X0010010S6000-0B0B0B0B@" .. string.rep("A", 4 * 1024)
-    ns.communication.msgHandlers.wowutilsS("wowutilsS", message, "GUILD", "Someone Else")
+    ns.communication.msgHandlers.wowutilsSR("wowutilsSR", message, "GUILD", "Someone Else")
     assert.equals(0, ns.inflated)
     assert.same({}, ns.received)
   end)
 
-  it("sends an award ahead of a queued item cache", function()
+  it("sends an award while guild syncs hold the normal lane", function()
     local ns = newAddon({ inGroup = true, inRaid = true })
     ns.config.itemCacheSync = true
     -- a busy lane holds the queue, so both wait and the priorities pick the order
@@ -301,16 +288,23 @@ describe("raid list share", function()
     ns.communication.SendItemsFromSpecificCharacter(data)
     WowStub.time = WowStub.time + 20 -- past the relay jitter
     ns.communication.SendAward("award-1", "{}")
-    ChatThrottleLib.Prio = nil
     for _, tick in ipairs(WowStub.tickers) do tick() end
     assert.equals(1, #ns.wire)
+    assert.equals("wowutilsSR", ns.wire[1].prefix)
     assert.matches("^X", ns.wire[1].text)
+  end)
+
+  it("doesn't send a group message the raid would drop unread", function()
+    local ns = newAddon({ inGroup = true, inRaid = true })
+    ns.communication.SendGroupMessage(ns.enums.addonMessagesTypes.reservesListShare, "U" .. string.rep("a", 70000))
+    assert.equals(0, #ns.wire)
+    assert.matches("not sending", ns.logged[1], 1, true)
   end)
 
   it("drops an oversized group message before inflating it", function()
     local ns = newAddon({ inGroup = true, inRaid = true })
     local message = "T0010010S6000-0B0B0B0B@" .. string.rep("A", 20 * 1024)
-    ns.communication.msgHandlers.wowutilsS("wowutilsS", message, "RAID", "Someone Else")
+    ns.communication.msgHandlers.wowutilsSR("wowutilsSR", message, "RAID", "Someone Else")
     assert.equals(0, ns.inflated)
     assert.equals(0, #ns.received)
   end)

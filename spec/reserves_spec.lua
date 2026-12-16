@@ -4,15 +4,18 @@
 
 local function newAddon(opts)
   opts = opts or {}
+  local units, leader, mlIndex, aliases = WowStub.leaderFirst(opts)
   WowStub.reset({
     inGroup = opts.inGroup,
     inRaid = opts.inRaid,
-    units = opts.units or { player = { "Me", "Self" } },
-    aliases = opts.aliases,
+    units = units or { player = { "Me", "Self" } },
+    aliases = aliases,
     secret = opts.secret,
     faction = opts.faction,
+    inInstanceGroup = opts.inInstanceGroup,
+    masterLooterRaidIndex = mlIndex,
   })
-  local ns = WowStub.load(WowStub.newNs(), { "enums.lua", "helpers.lua", "json.lua", "reservesFormat.lua" })
+  local ns = WowStub.load(WowStub.newNs(), { "enums.lua", "helpers.lua", "reservesFormat.lua" })
   ns.debugMode = opts.debugMode
   ns.me = { name = "Me Self" }
   ns.events = {
@@ -44,13 +47,9 @@ local function newAddon(opts)
     for unit in pairs(WowStub.units) do if unit:match("^raid") then n = n + 1 end end
     return n
   end
-  local state = { leader = opts.leader }
+  local state = { leader = leader }
   _G.UnitIsGroupLeader = function(unit) return state.leader ~= nil and UnitIsUnit(unit, state.leader) end
   ns.setLeader = function(unit) state.leader = unit end
-  _G.GetLootMethod = function()
-    if opts.masterLooterRaidIndex then return "master", nil, opts.masterLooterRaidIndex end
-    return "group"
-  end
   ns.chat = {}
   _G.ChatThrottleLib = {
     SendChatMessage = function(_, prio, prefix, text, chatType, language, target)
@@ -63,7 +62,7 @@ local function newAddon(opts)
 end
 
 local function fixtureList(ns)
-  return assert(ns.reservesFormat.ParseList(assert(ns.json.Decode(WowStub.readFile("spec/fixtures/reserves-list.json")))))
+  return assert(ns.reservesFormat.ParseList(assert(C_EncodingUtil.DeserializeJSON(WowStub.readFile("spec/fixtures/reserves-list.json")))))
 end
 
 local function useFixture(ns, by)
@@ -130,7 +129,9 @@ describe("following the host", function()
   it("stops taking lists from a host who handed leadership on", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
     WowStub.receive(ns, "TK7Q2MX^abc", "Rowzy Forsen")
-    ns.setLeader("raid3")
+    -- the client lists the new leader as raid1
+    WowStub.units.raid1, WowStub.units.raid3 = WowStub.units.raid3, WowStub.units.raid1
+    ns.reserves.GROUP_ROSTER_UPDATE()
     WowStub.receive(ns, ns.mapping.GetMsgData(ns.enums.context.reservesListShare, fixtureList(ns)), "Rowzy Forsen")
     assert.is_nil(WowUtilsDB.localData.reserves.lists.K7Q2MX)
   end)
@@ -226,7 +227,7 @@ describe("who a sender is", function()
     local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2", aliases = { ["Rowzy@Realm"] = "raid2" } })
     WowStub.receive(ns, "TK7Q2MX^x", "Rowzy@Realm")
     assert.equals("K7Q2MX", ns.reserves.GetActiveCode())
-    assert.matches("resolved to raid2 by client", table.concat(WowUtilsDB.localData.reserves.log, "\n"), 1, true)
+    assert.matches("resolved to raid1 by client", table.concat(WowUtilsDB.localData.reserves.log, "\n"), 1, true)
   end)
 end)
 
@@ -315,6 +316,9 @@ describe("drop announce", function()
     assert.equals(1, #ns.chat)
     local noGuid = { { itemLink = drape[1].itemLink }, { itemLink = drape[1].itemLink } }
     ns.reserves.OnLootWindow(noGuid)
+    ns.reserves.OnLootWindow(noGuid) -- LOOT_READY twice for one window
+    assert.equals(2, #ns.chat)
+    ns.reserves.LOOT_CLOSED()
     ns.reserves.OnLootWindow(noGuid) -- a second corpse whose guid we couldn't read
     assert.equals(3, #ns.chat)
   end)
@@ -506,6 +510,44 @@ describe("hidden list", function()
     assert.same({}, ns.chat)
   end)
 
+  it("keeps an officer's full copy when the host shares the list hidden", function()
+    local host = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
+    useHidden(host)
+    local share = host.mapping.GetMsgData(host.enums.context.reservesListShare, host.reserves.GetActiveList())
+    local active = host.mapping.GetMsgData(host.enums.context.reservesActive, host.reserves.GetActiveList())
+
+    local officer = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
+    useHidden(officer, "Rowzy Forsen") -- the same list from the data file, reserves and all
+    local entries = #WowUtilsDB.localData.reserves.lists.K7Q2MX.entries
+    WowStub.receive(officer, active, "Rowzy Forsen")
+    WowStub.receive(officer, share, "Rowzy Forsen")
+    local kept = WowUtilsDB.localData.reserves.lists.K7Q2MX
+    assert.equals("file", kept.source)
+    assert.is_nil(kept.stripped)
+    assert.equals(entries, #kept.entries)
+  end)
+
+  it("won't host with a raider's copy of a hidden list, it has nobody's reserves", function()
+    local host = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
+    useHidden(host)
+    local share = host.mapping.GetMsgData(host.enums.context.reservesListShare, host.reserves.GetActiveList())
+    local active = host.mapping.GetMsgData(host.enums.context.reservesActive, host.reserves.GetActiveList())
+
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
+    WowStub.receive(ns, active, "Rowzy Forsen")
+    WowStub.receive(ns, share, "Rowzy Forsen")
+    assert.is_true(ns.reserves.GetActiveList().stripped)
+    -- Rowzy hands us the lead: the client lists us as raid1
+    WowStub.units.raid1, WowStub.units.raid2 = WowStub.units.raid2, WowStub.units.raid1
+    ns.reserves.GROUP_ROSTER_UPDATE()
+    assert.is_true(ns.reserves.IsHost())
+    local ok, message = ns.reserves.PostMissing()
+    assert.is_false(ok)
+    assert.equals("Your copy of K7Q2MX has no reserves, it was shared hidden. Paste it from the site first.", message)
+    ns.reserves.CHAT_MSG_WHISPER("!sr", "Tamsin Vale")
+    assert.same({}, ns.chat)
+  end)
+
   it("doesn't post who is missing from a full copy kept outside a group", function()
     local ns = newAddon({ inGroup = false })
     useHidden(ns)
@@ -586,5 +628,45 @@ describe("saved log", function()
     assert.matches("line 250$", log[200])
     ns.reserves.SlashCommand("log")
     assert.equals("Soft reserve log", ns.shownDetail.title)
+  end)
+end)
+
+describe("telling the raid again", function()
+  local function activeSent(ns)
+    local n = 0
+    for _, message in ipairs(ns.sent) do
+      if message.msgType == "S" then n = n + 1 end
+    end
+    return n
+  end
+
+  it("after a reload or a login, not on every loading screen", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid1" })
+    useFixture(ns)
+    ns.reserves.PLAYER_ENTERING_WORLD(false, false) -- zoning into the raid
+    runTimers()
+    assert.equals(0, activeSent(ns))
+    ns.reserves.PLAYER_ENTERING_WORLD(false, true)
+    runTimers()
+    assert.equals(1, activeSent(ns))
+  end)
+
+  it("when the loot method makes us the master looter", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, units = raidUnits, leader = "raid2" })
+    useFixture(ns)
+    assert.is_false(ns.reserves.IsHost())
+    C_PartyInfo.GetLootMethod = function() return Enum.LootMethod.Masterlooter, nil, 2 end -- we are raid2
+    ns.reserves.PARTY_LOOT_METHOD_CHANGED()
+    runTimers()
+    assert.equals(1, activeSent(ns))
+  end)
+end)
+
+describe("chat in an instance group", function()
+  it("announces to instance chat", function()
+    local ns = newAddon({ inGroup = true, inRaid = true, inInstanceGroup = true, units = raidUnits, leader = "raid1" })
+    useFixture(ns)
+    ns.reserves.OnLootWindow(drape)
+    assert.equals("INSTANCE_CHAT", ns.chat[1].chatType)
   end)
 end)

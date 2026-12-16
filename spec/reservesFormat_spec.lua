@@ -8,11 +8,11 @@ local DAY = 24 * HOUR
 
 local function newAddon()
   WowStub.reset()
-  return WowStub.load(WowStub.newNs(), { "enums.lua", "helpers.lua", "json.lua", "reservesFormat.lua" })
+  return WowStub.load(WowStub.newNs(), { "enums.lua", "helpers.lua", "reservesFormat.lua" })
 end
 
 local function fixtureList(ns)
-  local raw = assert(ns.json.Decode(WowStub.readFile("spec/fixtures/reserves-list.json")))
+  local raw = assert(C_EncodingUtil.DeserializeJSON(WowStub.readFile("spec/fixtures/reserves-list.json")))
   return assert(ns.reservesFormat.ParseList(raw))
 end
 
@@ -53,14 +53,12 @@ describe("name normalizer", function()
     assert.is_false(same(nil, "Tamsin"))
   end)
 
-  it("names a unit with a surname, without one, and not at all when the client can't", function()
+  it("names a unit, and not at all while the client hasn't loaded it", function()
     WowStub.units.target = { "Tamsin", "Vale" }
-    WowStub.units.focus = { "Tamsin", nil }
     WowStub.units.mouseover = { UNKNOWNOBJECT, nil }
     assert.equals("Tamsin Vale", ns.helpers.Forever_GetFullName("target"))
     assert.equals("tamsin-vale", ns.helpers.Forever_GetSlug("target"))
-    assert.equals("Tamsin", ns.helpers.Forever_GetFullName("focus"))
-    assert.equals("tamsin", ns.helpers.Forever_GetSlug("focus"))
+    assert.is_nil(ns.helpers.Forever_GetFullName("mouseover"))
     assert.is_nil(ns.helpers.Forever_GetSlug("mouseover"))
     assert.is_nil(ns.helpers.Forever_GetSlug("raid40"))
     assert.equals("me-self", ns.helpers.Forever_GetSlug())
@@ -169,7 +167,7 @@ describe("WUL paste string", function()
     assert.equals("Thursday Setup 1", list.runLabel)
     assert.equals("HORDE", list.faction)
     assert.is_true(list.hidden)
-    assert.same(list, (ns.reservesFormat.ParseList(assert(ns.json.Decode(WowStub.readFile("spec/fixtures/reserves-list-group.json"))))))
+    assert.same(list, (ns.reservesFormat.ParseList(assert(C_EncodingUtil.DeserializeJSON(WowStub.readFile("spec/fixtures/reserves-list-group.json"))))))
   end)
 
   it("keeps the label, faction and hidden rule through a raid share and a paste", function()
@@ -471,7 +469,7 @@ end)
 describe("json and size limits", function()
   it("turns half a surrogate pair into the replacement character", function()
     local ns = newAddon()
-    local decode = ns.json.Decode
+    local decode = C_EncodingUtil.DeserializeJSON
     assert.equals("a\239\191\189b", decode('"a\\ud83db"'))
     assert.equals("\239\191\189", decode('"\\udc00"'))
     assert.equals("\240\159\152\128", decode('"\\ud83d\\ude00"'))

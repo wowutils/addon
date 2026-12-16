@@ -491,15 +491,11 @@ end
 function ns.helpers.Forever_GetSlug(unit)
   local firstName, lastName = UnitName(unit or "player")
   if not firstName or firstName == UNKNOWNOBJECT then return nil end
-  if not lastName or lastName == "" then return firstName:lower() end
   return (firstName .. "-" .. lastName):lower()
 end
 
 function ns.helpers.Forever_GetFullName(unit)
   local firstName, lastName = UnitName(unit or "player")
   if not firstName or firstName == UNKNOWNOBJECT then return nil end
-  if lastName and lastName ~= "" then
-    return firstName .. " " .. lastName
-  end
-  return firstName
+  return firstName .. " " .. lastName
 end
