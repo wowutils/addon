@@ -494,8 +494,9 @@ function ns.helpers.Forever_GetSlug(unit)
   return (firstName .. "-" .. lastName):lower()
 end
 
+-- nil while the client keeps who a unit is secret, a secret name can't be compared or joined
 function ns.helpers.Forever_GetFullName(unit)
   local firstName, lastName = UnitName(unit or "player")
-  if not firstName or firstName == UNKNOWNOBJECT then return nil end
+  if not firstName or issecretvalue(firstName) or issecretvalue(lastName) or firstName == UNKNOWNOBJECT then return nil end
   return firstName .. " " .. lastName
 end

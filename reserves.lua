@@ -68,13 +68,26 @@ function private.groupUnits()
   return units
 end
 
+---@return string[] names
+---@return boolean complete false when a member's name couldn't be read (secret, or not loaded yet)
 function ns.reserves.RosterNames()
-  local names = {}
+  local names, complete = {}, true
   for _, unit in ipairs(private.groupUnits()) do
     local name = ns.helpers.Forever_GetFullName(unit)
-    if name then tinsert(names, name) end
+    if name then
+      tinsert(names, name)
+    else
+      complete = false
+    end
   end
-  return names
+  return names, complete
+end
+
+-- a comparison the client refuses or keeps secret counts as two different units
+function ns.reserves.IsSameUnit(unit1, unit2)
+  if not C_Secrets.CanCompareUnitTokens(unit1, unit2) then return false end
+  local same = UnitIsUnit(unit1, unit2)
+  return not issecretvalue(same) and same == true
 end
 
 function ns.reserves.MasterLooterUnit()
@@ -100,7 +113,7 @@ end
 
 function ns.reserves.IsHost()
   local unit = private.hostUnit()
-  return unit ~= nil and (unit == "player" or UnitIsUnit("player", unit))
+  return unit ~= nil and (unit == "player" or ns.reserves.IsSameUnit("player", unit))
 end
 
 -- Forever's two part spelling isn't known: exact name-surname, a first name only one member has, the client's unit.
@@ -129,7 +142,7 @@ function ns.reserves.ResolveSender(name, strict)
     return nil
   else
     for _, candidate in ipairs(units) do
-      if UnitIsUnit(name, candidate) then
+      if ns.reserves.IsSameUnit(name, candidate) then
         unit, path = candidate, "client"
         break
       end
@@ -146,7 +159,7 @@ end
 function ns.reserves.IsHostSender(name)
   local unit = ns.reserves.ResolveSender(name)
   local host = private.hostUnit()
-  return unit ~= nil and host ~= nil and UnitIsUnit(unit, host)
+  return unit ~= nil and host ~= nil and ns.reserves.IsSameUnit(unit, host)
 end
 
 function ns.reserves.GroupChatType()
@@ -166,10 +179,17 @@ do
   function ns.reserves.GetActiveCode()
     local store = private.store()
     -- alone the roster is only us, which says nothing about which group's list is ours
+    local names
     if IsInGroup() then
-      rosterNames = rosterNames or ns.reserves.RosterNames()
+      names = rosterNames
+      if not names then
+        local complete
+        names, complete = ns.reserves.RosterNames()
+        -- a name we couldn't read is read again on the next call, a roster missing someone isn't kept
+        if complete then rosterNames = names end
+      end
     end
-    return ns.reservesFormat.ResolveActiveCode(store.active, store.lists, GetServerTime(), IsInGroup() and rosterNames or nil, store.kept)
+    return ns.reservesFormat.ResolveActiveCode(store.active, store.lists, GetServerTime(), names, store.kept)
   end
 
   function private.forgetRoster()

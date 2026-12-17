@@ -148,7 +148,7 @@ ns.communication.msgHandlers[prefixes.normal] = function(prefix, msg, channel, s
 end
 -- each type only from where it's sent, and only the data type it carries reaches the parser
 ns.communication.msgHandlers[prefixes.reserves] = function(prefix, msg, channel, sender)
-  if not ns.reserves or UnitIsUnit("player", sender) then return end
+  if not ns.reserves or ns.reserves.IsSameUnit("player", sender) then return end
   local header, compressedData = strsplit("@", msg, 2)
   local msgType, dbVersion, configVersion, _, idType, id = header:match("^(.)(...)(...)(.)(.)(.-)$")
   local limits = reservesMessages[msgType]

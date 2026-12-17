@@ -317,7 +317,7 @@ function private.giveMasterLoot(give)
     ns.reserves.LogOnce("noMasterLoot", "not master loot, awards are handed over by the loot method or a trade")
     return nil
   end
-  if not (ml == "player" or UnitIsUnit("player", ml)) then return nil end
+  if not (ml == "player" or ns.reserves.IsSameUnit("player", ml)) then return nil end
   local slot = private.lootSlotFor(give.itemId)
   if not slot then
     ns.reserves.Log("item %d isn't in an open loot window, not given", give.itemId)
@@ -327,7 +327,7 @@ function private.giveMasterLoot(give)
   for index = 1, 40 do
     local name = GetMasterLootCandidate(slot, index)
     local unit = name and give.unit and ns.reserves.ResolveSender(name, true)
-    if unit and UnitIsUnit(unit, give.unit) then
+    if unit and ns.reserves.IsSameUnit(unit, give.unit) then
       found = index
       break
     end
@@ -627,7 +627,7 @@ function private.autoAssign()
     return
   end
   local ml = ns.reserves.MasterLooterUnit()
-  if not (ml and (ml == "player" or UnitIsUnit("player", ml))) then return end
+  if not (ml and (ml == "player" or ns.reserves.IsSameUnit("player", ml))) then return end
   local list = ns.reserves.GetActiveList()
   local given = 0
   for _, item in ipairs(lootItems) do
