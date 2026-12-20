@@ -65,6 +65,9 @@ ns.reservesFormat = {
   heardFutureSlack = 60*60, -- a heard award may be this far ahead of our clock, never more
   maxPresenceMembers = 120, -- a 40 player raid swapping people over a night stays well below it
   maxPendingUndos = 200, -- undos heard before their award, past it the one for the oldest award makes room
+  maxTradeItems = 6, -- the trade window's slots that change hands, its seventh is never traded
+  -- a copy looted for an award reaches our bags well inside this, past it the same item is a new drop
+  handOverWait = 3*60*60,
 }
 local private = {}
 
@@ -1234,6 +1237,147 @@ function ns.reservesFormat.DecodeResultsString(str)
     end
   end
   return results
+end
+--#end region
+
+--#region trade
+---@class wowutils_handOver an award the host hands over by trade, never synced
+---@field guid string? the copy in our bags tied to it, so a second drop of the item never stands in for it
+---@field handed number? server time its copy left our bags
+
+---@class wowutils_bagItem
+---@field guid string
+---@field itemId number
+---@field bag number
+---@field slot number
+---@field timeText string? the trade time the tooltip shows, nil when the copy can't be traded
+
+---@class wowutils_owedItem
+---@field awardId string
+---@field winner string
+---@field itemId number
+---@field itemLink string
+---@field guid string
+---@field bag number
+---@field slot number
+---@field timeText string
+---@field secondsLeft number? nil when the client's words for the time couldn't be read
+
+-- the tooltip line as a pattern that captures the time, placeholders out of the way before escaping
+function ns.reservesFormat.TradeTimePattern(template)
+  local escaped = template:gsub("%%%d*%$?s", "\001"):gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"):gsub("\001", "(.+)")
+  return "^" .. escaped .. "$"
+end
+
+local tradeTimeUnits = {
+  h = 3600, hr = 3600, hrs = 3600, hour = 3600, hours = 3600,
+  m = 60, min = 60, mins = 60, minute = 60, minutes = 60,
+  s = 1, sec = 1, secs = 1, second = 1, seconds = 1,
+}
+-- "1 hour 52 min" in seconds. a number without an english unit after it makes the whole text nil,
+-- so another language's words never read as the wrong time
+function ns.reservesFormat.TradeSecondsLeft(text)
+  if type(text) ~= "string" then return nil end
+  local seconds, found = 0, false
+  for number, unit in text:lower():gmatch("(%d+)%s*(%a*)") do
+    local scale = tradeTimeUnits[unit]
+    if not scale then return nil end
+    seconds = seconds + tonumber(number) * scale
+    found = true
+  end
+  return found and seconds or nil
+end
+
+-- the hand overs still open: not handed, the award stands and isn't ours, and either tied to a copy
+-- or young enough that its copy can still arrive
+function ns.reservesFormat.OpenHandOvers(handOver, awards, myName, now)
+  local me = ns.helpers.NormalizeCharacterName(myName)
+  local open = {}
+  for id, entry in pairs(handOver) do
+    local award = awards[id]
+    if not entry.handed and award and not award.undone and ns.helpers.NormalizeCharacterName(award.winner) ~= me
+      and (entry.guid or now - award.at <= ns.reservesFormat.handOverWait) then
+      open[id] = award
+    end
+  end
+  return open
+end
+
+-- our awards still to hand over, each tied to one tradeable copy in our bags as it is first seen
+-- (written into handOver). a tied copy gone from our bags was handed over
+---@param handOver table<string, wowutils_handOver> award id -> its hand over
+---@param awards table<string, wowutils_award>
+---@param bagItems wowutils_bagItem[] every item in our bags
+---@param myName string
+---@param now number server time
+---@return wowutils_owedItem[] owed soonest to expire first
+---@return string[] handed award ids whose copy left our bags
+function ns.reservesFormat.OwedItems(handOver, awards, bagItems, myName, now)
+  local byGuid, tied = {}, {}
+  for _, item in ipairs(bagItems) do byGuid[item.guid] = item end
+  local ids = {}
+  for id in pairs(ns.reservesFormat.OpenHandOvers(handOver, awards, myName, now)) do
+    tinsert(ids, id)
+    if handOver[id].guid then tied[handOver[id].guid] = true end
+  end
+  table.sort(ids, function(a, b)
+    if awards[a].at ~= awards[b].at then return awards[a].at < awards[b].at end
+    return a < b
+  end)
+  local owed, handed, order = {}, {}, {}
+  for index, id in ipairs(ids) do
+    local entry, award = handOver[id], awards[id]
+    local item
+    if entry.guid then
+      item = byGuid[entry.guid]
+      if not item then tinsert(handed, id) end
+    else
+      for _, candidate in ipairs(bagItems) do
+        if candidate.itemId == award.itemId and candidate.timeText and not tied[candidate.guid] then
+          item = candidate
+          entry.guid = candidate.guid
+          tied[candidate.guid] = true
+          break
+        end
+      end
+    end
+    if item and item.timeText then
+      order[id] = index
+      tinsert(owed, {
+        awardId = id, winner = award.winner, itemId = award.itemId, itemLink = award.itemLink,
+        guid = item.guid, bag = item.bag, slot = item.slot,
+        timeText = item.timeText, secondsLeft = ns.reservesFormat.TradeSecondsLeft(item.timeText),
+      })
+    end
+  end
+  table.sort(owed, function(a, b)
+    if (a.secondsLeft ~= nil) ~= (b.secondsLeft ~= nil) then return a.secondsLeft ~= nil end
+    if a.secondsLeft and a.secondsLeft ~= b.secondsLeft then return a.secondsLeft < b.secondsLeft end
+    return order[a.awardId] < order[b.awardId]
+  end)
+  return owed, handed
+end
+
+-- what goes in the trade window for this partner, as many as it takes
+function ns.reservesFormat.TradeItemsFor(owed, partner, groupNames)
+  local items = {}
+  for _, item in ipairs(owed) do
+    if #items >= ns.reservesFormat.maxTradeItems then break end
+    if ns.reservesFormat.MatchesReserver(item.winner, partner, groupNames) then tinsert(items, item) end
+  end
+  return items
+end
+
+-- hand overs whose award is gone go with it
+function ns.reservesFormat.PruneHandOver(handOver, awards)
+  local removed = 0
+  for id in pairs(handOver) do
+    if not awards[id] then
+      handOver[id] = nil
+      removed = removed + 1
+    end
+  end
+  return removed
 end
 --#end region
 

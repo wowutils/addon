@@ -1671,6 +1671,16 @@ function GUI:CreateReservesPanel(parent)
 
   local function GetSections()
     local sections = {}
+    local owed = ns.reserves.trade.GetOwed()
+    if #owed > 0 then
+      local handOver = {}
+      for _, item in ipairs(owed) do
+        local left = sformat("%s left", item.timeText)
+        if item.secondsLeft and item.secondsLeft <= ns.reserves.trade.warnBefore then left = ColorText(left, COLORS.warning) end
+        tinsert(handOver, { name = item.winner, info = sformat("%s, %s", GetItemText(item.itemId), left), itemIds = { item.itemId } })
+      end
+      tinsert(sections, { title = sformat("To hand over (%d)", #owed), info = "open a trade with the winner", rows = handOver })
+    end
     local list = ns.reserves.GetVisibleList()
     if list then
       local reservers = {}
@@ -2244,8 +2254,20 @@ function GUI:CreateLootOptions(parent)
   end)
   orderMainSpec:HookScript("OnLeave", GameTooltip_Hide)
 
+  local autoTrade = CreateCheckbox(parent, "Put won items in the trade window", function(checked)
+    WowUtilsDB.options.reserves.autoTrade = checked
+  end)
+  autoTrade:SetPoint("TOPLEFT", orderMainSpec, "BOTTOMLEFT", 0, -2)
+  autoTrade:HookScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText("Put won items in the trade window", 1, 1, 1)
+    GameTooltip:AddLine("When you open a trade with a player you awarded loot to, the items you still hold for them go in the trade window. You check it and press Trade yourself.", nil, nil, nil, true)
+    GameTooltip:Show()
+  end)
+  autoTrade:HookScript("OnLeave", GameTooltip_Hide)
+
   local autoLabel = CreateOptionLabel(parent, "Auto assign")
-  autoLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 12, -46)
+  autoLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 12, -70)
 
   local enabled = CreateCheckbox(parent, "Give matching loot by these rules when you are the master looter", function(checked)
     autoAssign.enabled = checked
@@ -2318,7 +2340,7 @@ function GUI:CreateLootOptions(parent)
   status:SetWordWrap(false)
 
   local body = CreateFrame("Frame", nil, parent, "BackdropTemplate")
-  body:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -132)
+  body:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -156)
   body:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -8, 8)
   ApplyPanelTheme(body)
 
@@ -2377,6 +2399,7 @@ function GUI:CreateLootOptions(parent)
 
   Refresh = function()
     orderMainSpec:SetChecked(plusOnes.orderMainSpec)
+    autoTrade:SetChecked(WowUtilsDB.options.reserves.autoTrade)
     enabled:SetChecked(autoAssign.enabled)
 
     local rules = ns.reserves.rolls.GetAutoAssignRules()

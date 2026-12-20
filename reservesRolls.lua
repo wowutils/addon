@@ -423,6 +423,7 @@ function private.award(give)
   end
   local award, err = private.recordAward(give)
   if not award then return nil, err end
+  ns.reserves.trade.AddHandOver(award.id)
   return award, message
 end
 

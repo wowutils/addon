@@ -424,6 +424,9 @@ if ns.IsForever then
   if not reserves.log then -- added on 1.0.13, what the reserve code detected and did, /wu sr log
     reserves.log = {}
   end
+  if not reserves.handOver then -- added on 1.0.13, our awards handed over by trade
+    reserves.handOver = {}
+  end
   if not reserves.pendingUndos then -- added on 1.0.13, undos heard before their award
     reserves.pendingUndos = {}
   end
@@ -449,6 +452,9 @@ if ns.IsForever then
       plusOnes = { orderMainSpec = false }, -- the host's roll order
       autoAssign = { enabled = false, rules = {} }, -- the master looter's rules
     }
+  end
+  if WowUtilsDB.options.reserves.autoTrade == nil then -- added on 1.0.13, awards owed to a trade partner go in the trade window
+    WowUtilsDB.options.reserves.autoTrade = true
   end
 end
 ---@type wowutils_ownChar|wowutils_ownChar_forever
@@ -1026,6 +1032,7 @@ do
     if prunedPresence > 0 then
       ns.Debug.print("removed %s presence record(s) older than 30 days", prunedPresence)
     end
+    ns.reservesFormat.PruneHandOver(WowUtilsDB.localData.reserves.handOver, WowUtilsDB.localData.awards)
     local prunedUndos = ns.reservesFormat.PruneUndos(WowUtilsDB.localData.reserves.pendingUndos, GetServerTime())
     if prunedUndos > 0 then
       ns.Debug.print("removed %s kept undo(s) for awards older than 30 days", prunedUndos)

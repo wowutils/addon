@@ -94,6 +94,9 @@ end
 ns.events.eventFrame:RegisterEvent("BAG_UPDATE_DELAYED")
 function ns.events.BAG_UPDATE_DELAYED(...)
   ns.items.BAG_UPDATE_DELAYED(...)
+  if ns.reserves then
+    ns.reserves.trade.BAG_UPDATE_DELAYED(...)
+  end
 end
 
 ns.events.eventFrame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
@@ -358,6 +361,18 @@ if ns.IsForever then
   ns.events.eventFrame:RegisterEvent("LOOT_SLOT_CLEARED")
   function ns.events.LOOT_SLOT_CLEARED(...)
     ns.reserves.rolls.LOOT_SLOT_CLEARED(...)
+  end
+  ns.events.eventFrame:RegisterEvent("TRADE_SHOW")
+  function ns.events.TRADE_SHOW(...)
+    ns.reserves.trade.TRADE_SHOW(...)
+  end
+  ns.events.eventFrame:RegisterEvent("TRADE_PLAYER_ITEM_CHANGED")
+  function ns.events.TRADE_PLAYER_ITEM_CHANGED(...)
+    ns.reserves.trade.TRADE_PLAYER_ITEM_CHANGED(...)
+  end
+  ns.events.eventFrame:RegisterEvent("TRADE_CLOSED")
+  function ns.events.TRADE_CLOSED(...)
+    ns.reserves.trade.TRADE_CLOSED(...)
   end
   -- registered only while a roll counts, see ns.reserves.rolls.StartRoll
   function ns.events.CHAT_MSG_SYSTEM(...)

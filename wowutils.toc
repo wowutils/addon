@@ -30,6 +30,7 @@ tooltip.lua
 rclc.lua
 reserves.lua [ExcludeLoadGameType standard]
 reservesRolls.lua [ExcludeLoadGameType standard]
+reservesTrade.lua [ExcludeLoadGameType standard]
 dataImport.lua
 gui.lua
 randomThings.lua
