@@ -10,6 +10,7 @@ local GetServerTime = GetServerTime
 ---@class wowutils_reserves
 ---@field lastVersionCheck {at:number, rows:{name:string, status:string, version:string?}[]}?
 ---@field rolls wowutils_reservesRolls
+---@field trade wowutils_reservesTrade
 ns.reserves = {}
 local private = {}
 local types = ns.enums.addonMessagesTypes

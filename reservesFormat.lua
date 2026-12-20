@@ -68,6 +68,7 @@ ns.reservesFormat = {
   maxTradeItems = 6, -- the trade window's slots that change hands, its seventh is never traded
   -- a copy looted for an award reaches our bags well inside this, past it the same item is a new drop
   handOverWait = 3*60*60,
+  handOverLead = 3*60, -- a copy that landed this long before its award can still be the award's
 }
 local private = {}
 
@@ -1242,14 +1243,17 @@ end
 
 --#region trade
 ---@class wowutils_handOver an award the host hands over by trade, never synced
----@field guid string? the copy in our bags tied to it, so a second drop of the item never stands in for it
----@field handed number? server time its copy left our bags
+---@field guid string? the copy in our bags tied to it
+---@field before table<string, true>? copies of the item we held before the award, never its copy
+---@field handed number? server time its copy left our bags in a trade with the winner
+---@field expired number? server time its tied copy was found past its trade time
 
 ---@class wowutils_bagItem
 ---@field guid string
 ---@field itemId number
 ---@field bag number
 ---@field slot number
+---@field seenAt number server time this session first saw the copy in our bags
 ---@field timeText string? the trade time the tooltip shows, nil when the copy can't be traded
 
 ---@class wowutils_owedItem
@@ -1263,7 +1267,7 @@ end
 ---@field timeText string
 ---@field secondsLeft number? nil when the client's words for the time couldn't be read
 
--- the tooltip line as a pattern that captures the time, placeholders out of the way before escaping
+-- the tooltip line as a pattern that captures the time, the same escaping as ns.items.IsTradeableItem
 function ns.reservesFormat.TradeTimePattern(template)
   local escaped = template:gsub("%%%d*%$?s", "\001"):gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"):gsub("\001", "(.+)")
   return "^" .. escaped .. "$"
@@ -1288,14 +1292,27 @@ function ns.reservesFormat.TradeSecondsLeft(text)
   return found and seconds or nil
 end
 
--- the hand overs still open: not handed, the award stands and isn't ours, and either tied to a copy
--- or young enough that its copy can still arrive
+-- copies we already held go in before: a copy we won on an earlier boss is ours, never the award's.
+-- one that landed just ahead of the award counts, group loot can hand it to us before the roll ends
+---@return wowutils_handOver
+function ns.reservesFormat.NewHandOver(award, bagItems)
+  local before = {}
+  for _, item in ipairs(bagItems) do
+    if item.itemId == award.itemId and item.seenAt < award.at - ns.reservesFormat.handOverLead then
+      before[item.guid] = true
+    end
+  end
+  return { before = next(before) and before or nil }
+end
+
+-- the hand overs still open: not handed or expired, the award stands and isn't ours, and either tied
+-- to a copy or young enough that its copy can still arrive
 function ns.reservesFormat.OpenHandOvers(handOver, awards, myName, now)
   local me = ns.helpers.NormalizeCharacterName(myName)
   local open = {}
   for id, entry in pairs(handOver) do
     local award = awards[id]
-    if not entry.handed and award and not award.undone and ns.helpers.NormalizeCharacterName(award.winner) ~= me
+    if not (entry.handed or entry.expired) and award and not award.undone and ns.helpers.NormalizeCharacterName(award.winner) ~= me
       and (entry.guid or now - award.at <= ns.reservesFormat.handOverWait) then
       open[id] = award
     end
@@ -1303,37 +1320,52 @@ function ns.reservesFormat.OpenHandOvers(handOver, awards, myName, now)
   return open
 end
 
--- our awards still to hand over, each tied to one tradeable copy in our bags as it is first seen
--- (written into handOver). a tied copy gone from our bags was handed over
+-- our awards still to hand over, each tied to one tradeable copy that reached our bags with it
+-- (written into handOver). a tied copy gone after a trade with its winner was handed over, gone any
+-- other way (equipped, banked, a bag that hasn't loaded) it is untied and the award looks again
 ---@param handOver table<string, wowutils_handOver> award id -> its hand over
 ---@param awards table<string, wowutils_award>
 ---@param bagItems wowutils_bagItem[] every item in our bags
 ---@param myName string
 ---@param now number server time
+---@param tradedWith string[]? who we just closed a trade with
 ---@return wowutils_owedItem[] owed soonest to expire first
----@return string[] handed award ids whose copy left our bags
-function ns.reservesFormat.OwedItems(handOver, awards, bagItems, myName, now)
+---@return string[] handed award ids whose copy left in a trade with the winner
+---@return string[] expired award ids whose copy can't be traded anymore
+function ns.reservesFormat.OwedItems(handOver, awards, bagItems, myName, now, tradedWith)
+  local normalize = ns.helpers.NormalizeCharacterName
+  local traded = {}
+  for _, name in ipairs(tradedWith or {}) do
+    local slug = normalize(name)
+    if slug then traded[slug] = true end
+  end
   local byGuid, tied = {}, {}
   for _, item in ipairs(bagItems) do byGuid[item.guid] = item end
   local ids = {}
   for id in pairs(ns.reservesFormat.OpenHandOvers(handOver, awards, myName, now)) do
     tinsert(ids, id)
-    if handOver[id].guid then tied[handOver[id].guid] = true end
+    if handOver[id].guid and byGuid[handOver[id].guid] then tied[handOver[id].guid] = true end
   end
   table.sort(ids, function(a, b)
     if awards[a].at ~= awards[b].at then return awards[a].at < awards[b].at end
     return a < b
   end)
-  local owed, handed, order = {}, {}, {}
+  local owed, handed, expired, order = {}, {}, {}, {}
+  local waiting = now - ns.reservesFormat.handOverWait
   for index, id in ipairs(ids) do
     local entry, award = handOver[id], awards[id]
-    local item
-    if entry.guid then
-      item = byGuid[entry.guid]
-      if not item then tinsert(handed, id) end
-    else
+    local item = entry.guid and byGuid[entry.guid]
+    if entry.guid and not item then
+      if traded[normalize(award.winner) or ""] then
+        tinsert(handed, id)
+      else
+        entry.guid = nil
+      end
+    end
+    if not entry.guid and award.at >= waiting then
       for _, candidate in ipairs(bagItems) do
-        if candidate.itemId == award.itemId and candidate.timeText and not tied[candidate.guid] then
+        if candidate.itemId == award.itemId and candidate.timeText and not tied[candidate.guid]
+          and not (entry.before and entry.before[candidate.guid]) then
           item = candidate
           entry.guid = candidate.guid
           tied[candidate.guid] = true
@@ -1348,6 +1380,9 @@ function ns.reservesFormat.OwedItems(handOver, awards, bagItems, myName, now)
         guid = item.guid, bag = item.bag, slot = item.slot,
         timeText = item.timeText, secondsLeft = ns.reservesFormat.TradeSecondsLeft(item.timeText),
       })
+    elseif item and award.at < waiting then
+      -- well past any trade time, so an unread tooltip can't be mistaken for it
+      tinsert(expired, id)
     end
   end
   table.sort(owed, function(a, b)
@@ -1355,15 +1390,16 @@ function ns.reservesFormat.OwedItems(handOver, awards, bagItems, myName, now)
     if a.secondsLeft and a.secondsLeft ~= b.secondsLeft then return a.secondsLeft < b.secondsLeft end
     return order[a.awardId] < order[b.awardId]
   end)
-  return owed, handed
+  return owed, handed, expired
 end
 
--- what goes in the trade window for this partner, as many as it takes
-function ns.reservesFormat.TradeItemsFor(owed, partner, groupNames)
+-- what goes in the trade window for this partner. both names come from the client, so exact
+function ns.reservesFormat.TradeItemsFor(owed, partner)
+  local slug = ns.helpers.NormalizeCharacterName(partner)
   local items = {}
   for _, item in ipairs(owed) do
     if #items >= ns.reservesFormat.maxTradeItems then break end
-    if ns.reservesFormat.MatchesReserver(item.winner, partner, groupNames) then tinsert(items, item) end
+    if slug and ns.helpers.NormalizeCharacterName(item.winner) == slug then tinsert(items, item) end
   end
   return items
 end

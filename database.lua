@@ -1032,7 +1032,10 @@ do
     if prunedPresence > 0 then
       ns.Debug.print("removed %s presence record(s) older than 30 days", prunedPresence)
     end
-    ns.reservesFormat.PruneHandOver(WowUtilsDB.localData.reserves.handOver, WowUtilsDB.localData.awards)
+    local prunedHandOvers = ns.reservesFormat.PruneHandOver(WowUtilsDB.localData.reserves.handOver, WowUtilsDB.localData.awards)
+    if prunedHandOvers > 0 then
+      ns.Debug.print("removed %s hand over(s) of pruned awards", prunedHandOvers)
+    end
     local prunedUndos = ns.reservesFormat.PruneUndos(WowUtilsDB.localData.reserves.pendingUndos, GetServerTime())
     if prunedUndos > 0 then
       ns.Debug.print("removed %s kept undo(s) for awards older than 30 days", prunedUndos)

@@ -114,6 +114,8 @@ else -- addon is only loaded on retail and forever
     listKeepTime = 30*24*60*60, -- pasted and shared reserve lists, the data file keeps its own lists current
     rollChoiceGrace = 5, -- seconds a roll pick may arrive after the roll closed, addon messages queue
     reservesLogSize = 200, -- lines /wu sr log keeps
+    tradeWarnBefore = 20*60, -- an award still in our bags this close to its trade time running out gets one warning
+    tradeTickSeconds = 30, -- how often the trade times left are read while something is owed
     droptimizerKeepTime = 14*24*60*60, -- 14 days. shared by the import and the cleanup sweep so the two can't fight over the same sims
     itemCacheSync = true,
     itemCacheMinIlvl = 45, -- items below this are left out of the item cache, equipped items are always cached

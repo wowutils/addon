@@ -423,7 +423,8 @@ function private.award(give)
   end
   local award, err = private.recordAward(give)
   if not award then return nil, err end
-  ns.reserves.trade.AddHandOver(award.id)
+  -- a host told to give it by hand uses the loot window, a copy we hold of the item is likely our own
+  if not message then ns.reserves.trade.AddHandOver(award) end
   return award, message
 end
 

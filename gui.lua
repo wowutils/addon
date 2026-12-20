@@ -1676,7 +1676,7 @@ function GUI:CreateReservesPanel(parent)
       local handOver = {}
       for _, item in ipairs(owed) do
         local left = sformat("%s left", item.timeText)
-        if item.secondsLeft and item.secondsLeft <= ns.reserves.trade.warnBefore then left = ColorText(left, COLORS.warning) end
+        if item.secondsLeft and item.secondsLeft <= ns.config.tradeWarnBefore then left = ColorText(left, COLORS.warning) end
         tinsert(handOver, { name = item.winner, info = sformat("%s, %s", GetItemText(item.itemId), left), itemIds = { item.itemId } })
       end
       tinsert(sections, { title = sformat("To hand over (%d)", #owed), info = "open a trade with the winner", rows = handOver })
