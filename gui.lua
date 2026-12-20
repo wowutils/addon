@@ -1435,12 +1435,12 @@ local function GetListDetails(list)
   if list.faction then tinsert(details, ns.reservesFormat.factionNames[list.faction]) end
   if list.startsAt then tinsert(details, date("Starts %a %d %b %H:%M", list.startsAt)) end
   if list.perCharacter then tinsert(details, sformat("%d per character", list.perCharacter)) end
-  if list.source == "share" then tinsert(details, "shared by the raid leader") end
+  if list.source == "share" then tinsert(details, "shared by the " .. ns.reserves.HostTitle()) end
   if list.source == "paste" then tinsert(details, "pasted") end
   if list.hidden and not ns.reserves.SeesHiddenReserves() then
     tinsert(details, "other reserves stay hidden until the item drops")
     -- a raid share of a hidden list carries nobody's reserves, the host answers !sr with ours
-    if #list.entries == 0 then tinsert(details, "whisper !sr to the raid leader to see yours") end
+    if list.stripped then tinsert(details, sformat("whisper !sr to the %s to see yours", ns.reserves.HostTitle())) end
   end
   return table.concat(details, ", ")
 end

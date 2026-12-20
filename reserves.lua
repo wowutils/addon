@@ -232,10 +232,13 @@ end
 
 function private.storeList(list, source)
   local held = private.store().lists[list.code]
-  -- a hidden list's share has no reserves, it never takes the place of a copy that has them
-  if list.stripped and held and not held.stripped then
-    ns.reserves.Log("kept our own copy of '%s', the shared one has no reserves", list.code)
-    return
+  -- a hidden list's share has no reserves: a copy that has them keeps them and takes the rest from
+  -- the share, so a list hidden after we got it reads hidden and matches the host's fingerprint
+  if list.stripped and held and not held.stripped and #held.entries > 0 then
+    list.entries = held.entries
+    list.stripped = nil
+    source = held.source
+    ns.reserves.Log("kept our own reserves of '%s', the shared one has none", list.code)
   end
   list.source = source
   list.receivedAt = GetServerTime()
@@ -569,6 +572,11 @@ function ns.reserves.StrippedListMessage()
   return sformat("Your copy of %s has no reserves, it was shared hidden. Paste it from the site first.", list.code)
 end
 
+-- who runs the list in player words: the master looter under master loot, else the leader
+function ns.reserves.HostTitle()
+  return ns.reserves.MasterLooterUnit() and "master looter" or "raid leader"
+end
+
 do
   local announced = {} -- per session, a re-opened corpse fires LOOT_READY again
   local inWindow = {} -- without a source guid there is nothing to remember a corpse by, so the open window
@@ -598,8 +606,10 @@ do
         end
       end
     end
-    -- alone the roster is only us, which would hide every reserver from a host trying a list out
-    local lines = ns.reservesFormat.BuildAnnounceLines(list, fresh, IsInGroup() and ns.reserves.RosterNames() or nil)
+    -- alone the roster is only us, which would hide every reserver from a host trying a list out.
+    -- a name the client didn't give us would count its reserver as away, so a partial roster names everyone
+    local roster, complete = ns.reserves.RosterNames()
+    local lines = ns.reservesFormat.BuildAnnounceLines(list, fresh, IsInGroup() and complete and roster or nil)
     if #lines == 0 then return end
     ns.reserves.LogOnce("announce", "announcing reserved drops (%d line(s))", #lines)
     ns.reserves.SendChat(lines, ns.reserves.GroupChatType())
@@ -638,7 +648,7 @@ function ns.reserves.PostMissing()
   end
   -- on a hidden list only the host of a group knows who reserved
   if list.hidden and not ns.reserves.SeesHiddenReserves() then
-    return false, "Only the raid leader sees who reserved on this list."
+    return false, sformat("Only the %s sees who reserved on this list.", ns.reserves.HostTitle())
   end
   local stripped = ns.reserves.StrippedListMessage()
   if stripped then return false, stripped end

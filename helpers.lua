@@ -487,10 +487,12 @@ function ns.helpers.Forever_FullName(unit)
   return ns.helpers.Forever_GetFullName(unit)
 end
 
--- keys stored droptimizer data and goes on the wire, so spaces inside a name stay
+-- keys stored droptimizer data and goes on the wire, so spaces inside a name stay.
+-- a unit without a surname (a targeted npc) keeps its first name alone
 function ns.helpers.Forever_GetSlug(unit)
   local firstName, lastName = UnitName(unit or "player")
   if not firstName or firstName == UNKNOWNOBJECT then return nil end
+  if not lastName or lastName == "" then return firstName:lower() end
   return (firstName .. "-" .. lastName):lower()
 end
 
@@ -498,5 +500,6 @@ end
 function ns.helpers.Forever_GetFullName(unit)
   local firstName, lastName = UnitName(unit or "player")
   if not firstName or issecretvalue(firstName) or issecretvalue(lastName) or firstName == UNKNOWNOBJECT then return nil end
+  if not lastName or lastName == "" then return firstName end
   return firstName .. " " .. lastName
 end
