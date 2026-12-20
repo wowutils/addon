@@ -575,6 +575,9 @@ function ns.reservesFormat.ReadDataReserves(data)
       for _, raw in ipairs(reserves.lists) do
         local list, err, cut = ns.reservesFormat.ParseList(raw)
         if list then
+          -- the site gives a hidden list whole, with its night, to the list's hosts only. anyone else
+          -- gets it without reserves and without the night, so that copy can't run rolls
+          if list.hidden and not list.nightId then list.stripped = true end
           tinsert(lists, list)
           if cut then tinsert(problems, sformat("group '%s': %s", tostring(group.groupId), cut)) end
         else

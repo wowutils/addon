@@ -570,7 +570,7 @@ end
 function ns.reserves.StrippedListMessage()
   local list = ns.reserves.GetActiveList()
   if not (list and list.stripped) then return nil end
-  return sformat("Your copy of %s has no reserves, it was shared hidden. Paste it from the site first.", list.code)
+  return sformat("%s is hidden, only its hosts on the site see who reserved. Give master loot to one of them, or paste the list from the site if you host it.", list.code)
 end
 
 -- who runs the list in player words: the master looter under master loot, else the leader
