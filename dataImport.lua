@@ -269,9 +269,17 @@ function private.GetDroptimizerId(simType, d)
   return sformat("%s-%s-%s-%s", simType, d.profileKey, d.fightStyle or 0, d.targets)
 end
 
+-- only retail characters have a realm. a data addon copied over from the other client holds its teams
+---@param charData wowutilsData_import_character|wowutilsData_import_syncList_characters|wowutilsData_import_syncList_characters_forever
+---@return boolean
+function private.IsFromOtherGame(charData)
+  return (charData.realmId ~= nil) ~= ns.IsRetail
+end
+
 ---@param charData wowutilsData_import_character
----@return string? charKey charName-realmId, or name-surname on forever. nil for a character in another region
+---@return string? charKey charName-realmId, or name-surname on forever. nil for a character in another region or game
 function private.GetCharKey(charData)
+  if private.IsFromOtherGame(charData) then return nil end
   if ns.IsRetail then
     return sformat("%s-%s", charData.characterName:lower(), charData.realmId)
   end
@@ -411,7 +419,9 @@ function ns.dataImport.ImportDroptimizers()
         local targetList = WowUtilsDB.syncLists[groupData.syncList.listId]
         targetList.lastUpdate = groupData.syncList.listVersion
         for _, charData in pairs(groupData.syncList.characters) do
-          if ns.IsRetail then
+          if private.IsFromOtherGame(charData) then
+            ns.Debug.print("skipping '%s' on a sync list, it's from the other game", tostring(charData.name))
+          elseif ns.IsRetail then
             ---@cast charData wowutilsData_import_syncList_characters
             targetList.characters[charData.id] = sformat("%s-%s", charData.name:lower(), charData.realmId)
           else -- forever
