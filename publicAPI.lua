@@ -46,7 +46,7 @@ local function convertToCorrectUnit(unit, toDroptimizerKey)
       if ns.IsRetail then
         return sformat("%s-%s", name:lower(), (realm == nil or realm == "") and ns.me.realmId or ns.GetRealmId(nil, realm))
       else -- forever
-        return name:gsub(" ", "-"):lower()
+        return ns.helpers.Forever_GetSlugFromName(name)
       end
     end
     -- split on the first hyphen only: character names cannot contain one, but realm slugs do
@@ -62,7 +62,7 @@ local function convertToCorrectUnit(unit, toDroptimizerKey)
       return sformat("%s-%s", name:lower(), (realm == nil or realm == "") and ns.me.realmId or ns.GetRealmId(nil, realm))
     else -- forever
       if unit:find(" ") or unit:find("-") then
-        return unit:gsub(" ", "-"):lower()
+        return ns.helpers.Forever_GetSlugFromName(unit)
       end
       -- should be unitid
       local firstName, lastName = UnitNameUnmodified(Ambiguate(unit, "none"))

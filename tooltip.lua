@@ -73,6 +73,7 @@ ns.tooltip = {}
 ---@field candidate wowutils_tooltip_candidate
 ---@field viewedPick wowutils_tooltip_pick?
 ---@field otherPicks wowutils_tooltip_pick[]
+---@field noPicksText string? shown when there are no picks at all. nil leaves the section out
 ---@field sims wowutils_tooltip_simRow[] one row per result, so several rows can come from the same sim
 ---@field simCount number? distinct sims behind those rows, which is what the header counts
 ---@field others wowutils_tooltip_otherRow[]
@@ -413,8 +414,13 @@ end
 
 ---@param m wowutils_tooltip_model
 local function wishlist(m, y)
-  if not m.viewedPick and #m.otherPicks == 0 then return y end
+  local noPicks = not m.viewedPick and #m.otherPicks == 0
+  if noPicks and not m.noPicksText then return y end
   y = eyebrow(y, "heart", "Wishlist")
+  if noPicks then
+    text(FONTS.small, m.noPicksText, rgb(COLORS.muted)):SetPoint("TOPLEFT", card, "TOPLEFT", PAD, y - 2)
+    return y - ROW - GAP
+  end
   local function row(pick, lit)
     local q = qualityColor(pick.itemId)
     plate(PAD, y - 1, ICON, itemIconOf(pick.itemId), lit and q or COLORS.border)

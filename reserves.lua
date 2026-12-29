@@ -117,15 +117,15 @@ function ns.reserves.IsHost()
   return unit ~= nil and (unit == "player" or ns.reserves.IsSameUnit("player", unit))
 end
 
--- Forever's two part spelling isn't known: exact name-surname, a first name only one member has, the client's unit.
--- strict callers (roll lines, picks, the give) stop at the first two, the client can't tell two first names apart
-function ns.reserves.ResolveSender(name, strict)
+-- exact name-surname, or a first name only one member has
+---@return string? unit
+---@return string? path how it matched
+function ns.reserves.FindGroupUnit(name)
   local slug = ns.helpers.NormalizeCharacterName(name)
   if not slug then return nil end
   local first, rest = slug:match("^([^%-]+)%-?(.*)$")
   local exact, byFirstName = {}, {}
-  local units = private.groupUnits()
-  for _, unit in ipairs(units) do
+  for _, unit in ipairs(private.groupUnits()) do
     local unitSlug = ns.helpers.NormalizeCharacterName(ns.helpers.Forever_GetFullName(unit))
     if unitSlug == slug then
       tinsert(exact, unit)
@@ -133,16 +133,22 @@ function ns.reserves.ResolveSender(name, strict)
       tinsert(byFirstName, unit)
     end
   end
-  local unit, path
-  if #exact == 1 then
-    unit, path = exact[1], "exact name"
-  elseif #exact == 0 and #byFirstName == 1 then
-    unit, path = byFirstName[1], "first name"
-  elseif strict then
+  if #exact == 1 then return exact[1], "exact name" end
+  if #exact == 0 and #byFirstName == 1 then return byFirstName[1], "first name" end
+end
+
+-- Forever's two part spelling isn't known: FindGroupUnit, then the client's unit.
+-- strict callers (roll lines, picks, the give) stop at the first, the client can't tell two first names apart
+function ns.reserves.ResolveSender(name, strict)
+  local slug = ns.helpers.NormalizeCharacterName(name)
+  if not slug then return nil end
+  local unit, path = ns.reserves.FindGroupUnit(name)
+  if not unit and strict then
     ns.reserves.LogOnce("unresolvedStrict:" .. slug, "'%s' doesn't name exactly one member of our group, refused", name)
     return nil
-  else
-    for _, candidate in ipairs(units) do
+  end
+  if not unit then
+    for _, candidate in ipairs(private.groupUnits()) do
       if ns.reserves.IsSameUnit(name, candidate) then
         unit, path = candidate, "client"
         break

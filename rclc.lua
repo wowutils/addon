@@ -11,7 +11,7 @@ local wishlistColumnName = "wishlist"
 ns.rclc = {}
 local private = {}
 local rclcMod
-if ns.IsRetail and C_AddOns.IsAddOnLoaded("RCLootCouncil") then
+if C_AddOns.IsAddOnLoaded("RCLootCouncil") then
   ns.rclc.actualAddon = LibStub("AceAddon-3.0"):GetAddon("RCLootCouncil", true)
   if ns.rclc.actualAddon then
     rclcMod = ns.rclc.actualAddon:NewModule(moduleName, "AceHook-3.0")
@@ -91,17 +91,17 @@ do
       itemClassId = _item.typeID,
       itemSubClassId = _item.subTypeID,
       invSlotId = ns.helpers.GetInventorySlotByEquipLoc(_item.equipLoc),
-      watermarkSlot = C_ItemUpgrade.GetHighWatermarkSlotForItem(_item.link)
+      watermarkSlot = ns.IsRetail and C_ItemUpgrade.GetHighWatermarkSlotForItem(_item.link) or nil
     }
     return itemLinkDataCache[_item.link]
   end
-  local weaponSlots = {
+  local weaponSlots = ns.IsRetail and {
     [Enum.ItemRedundancySlot.MainhandWeapon] = true,
     [Enum.ItemRedundancySlot.Offhand] = true,
     [Enum.ItemRedundancySlot.OnehandWeapon] = true,
     [Enum.ItemRedundancySlot.OnehandWeaponSecond] = true,
     [Enum.ItemRedundancySlot.Twohand] = true,
-  }
+  } or {}
   local instanceDifToItemTrack = {
     [ns.enums.difficultyId.RaidNormal] = ns.enums.itemTrack.champion,
     [ns.enums.difficultyId.RaidLFR] = ns.enums.itemTrack.veteran,
@@ -113,6 +113,7 @@ do
   ---@param instanceDif number
   ---@param itemTrack number
   local function isCorrectDif(instanceDif, itemTrack)
+    if ns.IsForever then return true end -- no item tracks there
     return instanceDifToItemTrack[instanceDif] == itemTrack
   end
 
@@ -399,7 +400,7 @@ do
         icon = icon or 134400,
         subtitle = tconcat(subtitle, "  ·  "),
       },
-      candidate = { name = shortName or candidateName, realm = realm, classFile = classFile },
+      candidate = { name = shortName or candidateName, realm = ns.IsRetail and realm or nil, classFile = classFile },
       otherPicks = {},
       sims = {},
       others = {},
@@ -558,6 +559,11 @@ do
       while #m.others > maxOther do tremove(m.others) end
     end
 
+    if ns.IsForever then -- no crests, watermarks or bonus coins there, the wishlist is the whole card
+      m.noPicksText = droptimizerData and "Nothing picked for this item or slot" or "No wishlist from this player yet"
+      return m
+    end
+
     local playerData
     if guid and guid == ns.me.guid then
       playerData = WowUtilsDB.ownCharacters[guid]
@@ -662,14 +668,16 @@ function rclcMod:InitialSetup()
     DoCellUpdate = self.UpdateWishlistCell,
     colName = wishlistColumnName,
   })
-  table.insert(ns.rclc.votingWindow.scrollCols, {
-    name = "WowUtils",
-    align = "CENTER",
-    width = 100,
-    pos = #ns.rclc.votingWindow.scrollCols + 1,
-    DoCellUpdate = self.UpdateMainModCell,
-    colName = columnName,
-  })
+  if ns.IsRetail then -- no sims on forever
+    table.insert(ns.rclc.votingWindow.scrollCols, {
+      name = "WowUtils",
+      align = "CENTER",
+      width = 100,
+      pos = #ns.rclc.votingWindow.scrollCols + 1,
+      DoCellUpdate = self.UpdateMainModCell,
+      colName = columnName,
+    })
+  end
   for _, v in ipairs(ns.rclc.votingWindow.scrollCols) do
     if v.sortNext then
       ns.Debug.print("%s - %s", v.colName, v.sortNext)
@@ -725,10 +733,15 @@ function rclcMod:GetScrollColIndexFromName(name)
   return ns.rclc.votingWindow:GetColumnIndexFromName(name)
 end
 
----@param name string candidate name as rclc stores it (name-realm)
----@return string? guid
----@return string droptimizerKey
+---@param name string candidate name as rclc stores it (name-realm, on forever "First Last" or a first name alone)
+---@return string? guid retail only
+---@return string? droptimizerKey nil on forever when the name could be more than one person
 local function getRowKeys(name)
+  if ns.IsForever then
+    if name:find(" ") then return nil, ns.helpers.Forever_GetSlugFromName(name) end
+    local unit = ns.reserves.FindGroupUnit(name) -- the client would just pick one of two namesakes
+    return nil, unit and ns.helpers.Forever_GetSlug(unit) or nil
+  end
   local guid = UnitGUID(Ambiguate(name, "none"))
   -- A character we already hold data for built its own key from its own GetRealmID(), so take that
   -- over rebuilding one from the realm name rclc hands us. Same thing publicAPI does with a guid.
@@ -736,12 +749,9 @@ local function getRowKeys(name)
   if stored and stored.droptimizerKey then
     return guid, stored.droptimizerKey
   end
-  if ns.IsRetail then
-    local n, s = ns.helpers.SplitFullName(name)
-    local realmId = s and ns.GetRealmId(nil, s) or ns.me.realmId
-    return guid, sformat("%s-%s", n:lower(), realmId)
-  end
-  return guid, name:gsub(" ", "-"):lower()
+  local n, s = ns.helpers.SplitFullName(name)
+  local realmId = s and ns.GetRealmId(nil, s) or ns.me.realmId
+  return guid, sformat("%s-%s", n:lower(), realmId)
 end
 
 ---Hover on any of our cells shows the full per-candidate breakdown for the viewed item.
@@ -820,7 +830,12 @@ function lootPopup.HandleEntry(entry)
   else
     ns.Debug.print("button already exists")
   end
-  local text, color = private.findSimValueForWindow(ns.me.droptimizerKey, entry.item)
+  local text, color
+  if ns.IsForever then -- no sims there, show our own pick
+    text = private.findWishlistPickForWindow(ns.me.droptimizerKey, entry.item)
+  else
+    text, color = private.findSimValueForWindow(ns.me.droptimizerKey, entry.item)
+  end
   entry.frame.wowutilsButton.previewText:SetText(text or "---")
   entry.frame.wowutilsButton.previewText:SetTextColor(unpack(color or {1,1,1}))
 end

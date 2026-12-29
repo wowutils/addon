@@ -40,9 +40,9 @@ local addon_name, ns = ...
 ---@field characterId string lowercase slug
 ---@field characterName string
 ---@field characterClass string
----@field realm string
----@field realmId number
----@field region "eu"|"us" some others probably
+---@field realm string? retail only
+---@field realmId number? retail only
+---@field region "eu"|"us"? some others probably
 ---@field wishlist wowutilsData_import_wishlist[]
 ---@field droptimizers wowutilsData_import_droptimizer[]
 
@@ -137,7 +137,9 @@ do
     trinket = INVSLOT_TRINKET1,
     back = INVSLOT_BACK,
     main_hand = INVSLOT_MAINHAND,
-    ranged = INVSLOT_MAINHAND,
+    ranged = ns.IsForever and INVSLOT_RANGED or INVSLOT_MAINHAND,
+    thrown = ns.IsForever and INVSLOT_RANGED or nil,
+    relic = ns.IsForever and INVSLOT_RANGED or nil,
     ["one-hand"] = INVSLOT_MAINHAND,
     ["two-hand"] = INVSLOT_MAINHAND,
     ["held in off-hand"] = INVSLOT_OFFHAND,
@@ -267,7 +269,18 @@ function private.GetDroptimizerId(simType, d)
   return sformat("%s-%s-%s-%s", simType, d.profileKey, d.fightStyle or 0, d.targets)
 end
 
----@param charKey string charName-realmId
+---@param charData wowutilsData_import_character
+---@return string? charKey charName-realmId, or name-surname on forever. nil for a character in another region
+function private.GetCharKey(charData)
+  if ns.IsRetail then
+    return sformat("%s-%s", charData.characterName:lower(), charData.realmId)
+  end
+  -- names are only unique within a region there, and one file can hold teams of several
+  if charData.region and private.GetRegionId(charData.region) ~= ns.me.regionId then return nil end
+  return ns.helpers.Forever_GetSlugFromName(charData.characterName)
+end
+
+---@param charKey string see private.GetCharKey
 ---@param charData wowutilsData_import_character
 ---@param fileUpdateTime number
 ---@param force boolean? re-read the file even though we already imported it once
@@ -321,11 +334,11 @@ function ns.dataImport.ImportDroptimizers()
   -- character who is still in the file but hasn't re-simmed would have their old sims swept at
   -- login and then written straight back the next time the file changes
   local simKeepThreshold = GetServerTime() - ns.config.droptimizerKeepTime
-  if ns.IsRetail then -- droptimizers are disabled in forever for now
-    for _, groupData in pairs(t.groups) do
-      incomingGroups[groupData.groupId] = true
-      for _, charData in pairs(groupData.characters) do
-        local charKey = sformat("%s-%s", charData.characterName:lower(), charData.realmId)
+  for _, groupData in pairs(t.groups) do
+    incomingGroups[groupData.groupId] = true
+    for _, charData in pairs(groupData.characters) do
+      local charKey = private.GetCharKey(charData)
+      if charKey then
         incomingChars[charKey] = true
         if not incomingSims[charKey] then
           incomingSims[charKey] = {}
@@ -345,44 +358,44 @@ function ns.dataImport.ImportDroptimizers()
   ---@type table<string, boolean> characters we read from this file, and may therefore prune
   local refreshed = {}
   for _, groupData in pairs(t.groups) do
-    if ns.IsRetail then -- droptimizers are disabled in forever for now
-      for _, charData in pairs(groupData.characters) do
-        local charKey = sformat("%s-%s", charData.characterName:lower(), charData.realmId)
-        if shouldUpdateDroptimizer(charKey, charData, t.writtenAt, force) then
-          refreshed[charKey] = true
-          local targetDB = WowUtilsDB.droptimizerData[charKey]
-          targetDB.groupId = groupData.groupId
-          -- droptimizers first
-          for _, droptimizerData in pairs(charData.droptimizers) do
-            local simType, validSim = private.GetSimType(droptimizerData.simType)
-            if validSim and (droptimizerData.simmedAt or 0) >= simKeepThreshold then
-              local droptimizerId = private.GetDroptimizerId(simType, droptimizerData)
-              if droptimizerData.specId then
-                if not targetDB.specs[droptimizerData.specId] then
-                  targetDB.specs[droptimizerData.specId] = {}
-                end
-                -- a forced pass rewrites the sim even when it has not been re-simmed. the timestamp
-                -- only tells us the sim is the same one, not that we stored everything it carries:
-                -- a db upgrade that starts keeping new fields has to re-read what is already there
-                local storedSim = targetDB.specs[droptimizerData.specId][droptimizerId]
-                if force or not storedSim or storedSim.simmedAt < droptimizerData.simmedAt then
-                  ---@type wowutilsDroptimizerData_sims
-                  targetDB.specs[droptimizerData.specId][droptimizerId] = {
-                    items    = private.ParseDroptimizerItems(droptimizerData.items),
-                    simType  = simType,
-                    baseline = droptimizerData.baselineDps,
-                    simmedAt = droptimizerData.simmedAt
-                  }
-                end
-              else
-                print("WOWUTILS ERROR: NO SPECID", charData.characterId, droptimizerData.profileKey)
+    for _, charData in pairs(groupData.characters) do
+      local charKey = private.GetCharKey(charData)
+      -- someone in two groups keeps the first one's wishlist on forever, a forced read would take the last
+      local taken = ns.IsForever and refreshed[charKey]
+      if charKey and not taken and shouldUpdateDroptimizer(charKey, charData, t.writtenAt, force) then
+        refreshed[charKey] = true
+        local targetDB = WowUtilsDB.droptimizerData[charKey]
+        targetDB.groupId = groupData.groupId
+        -- droptimizers first
+        for _, droptimizerData in pairs(charData.droptimizers) do
+          local simType, validSim = private.GetSimType(droptimizerData.simType)
+          if validSim and (droptimizerData.simmedAt or 0) >= simKeepThreshold then
+            local droptimizerId = private.GetDroptimizerId(simType, droptimizerData)
+            if droptimizerData.specId then
+              if not targetDB.specs[droptimizerData.specId] then
+                targetDB.specs[droptimizerData.specId] = {}
               end
+              -- a forced pass rewrites the sim even when it has not been re-simmed. the timestamp
+              -- only tells us the sim is the same one, not that we stored everything it carries:
+              -- a db upgrade that starts keeping new fields has to re-read what is already there
+              local storedSim = targetDB.specs[droptimizerData.specId][droptimizerId]
+              if force or not storedSim or storedSim.simmedAt < droptimizerData.simmedAt then
+                ---@type wowutilsDroptimizerData_sims
+                targetDB.specs[droptimizerData.specId][droptimizerId] = {
+                  items    = private.ParseDroptimizerItems(droptimizerData.items),
+                  simType  = simType,
+                  baseline = droptimizerData.baselineDps,
+                  simmedAt = droptimizerData.simmedAt
+                }
+              end
+            else
+              print("WOWUTILS ERROR: NO SPECID", charData.characterId, droptimizerData.profileKey)
             end
           end
-          -- just replace the whole thing if our data is newer
-          targetDB.wishlist = private.ParseWishlistItems(charData.wishlist, groupData.wishlistMapping)
-          targetDB.lastUpdate = t.writtenAt
         end
+        -- just replace the whole thing if our data is newer
+        targetDB.wishlist = private.ParseWishlistItems(charData.wishlist, groupData.wishlistMapping)
+        targetDB.lastUpdate = t.writtenAt
       end
     end
     if groupData.syncList then
@@ -409,46 +422,47 @@ function ns.dataImport.ImportDroptimizers()
       end
     end
   end
-  if ns.IsRetail then -- droptimizers are disabled in forever for now
-    -- drop sims the file no longer lists. only for characters we just read: anything else may
-    -- be holding newer data synced from a guildmate, which legitimately contains sims this file
-    -- doesn't know about yet
-    for charKey in pairs(refreshed) do
-      local specs = WowUtilsDB.droptimizerData[charKey].specs
-      local keep = incomingSims[charKey]
-      for specId, sims in pairs(specs) do
-        local keepForSpec = keep and keep[specId]
-        for simId in pairs(sims) do
-          if not (keepForSpec and keepForSpec[simId]) then
-            ns.Debug.print("removing droptimizer '%s' (spec %s) from '%s'", simId, tostring(specId), charKey)
-            sims[simId] = nil
-          end
-        end
-        if not next(sims) then
-          specs[specId] = nil
+  -- drop sims the file no longer lists. only for characters we just read: anything else may
+  -- be holding newer data synced from a guildmate, which legitimately contains sims this file
+  -- doesn't know about yet
+  for charKey in pairs(refreshed) do
+    local specs = WowUtilsDB.droptimizerData[charKey].specs
+    local keep = incomingSims[charKey]
+    for specId, sims in pairs(specs) do
+      local keepForSpec = keep and keep[specId]
+      for simId in pairs(sims) do
+        if not (keepForSpec and keepForSpec[simId]) then
+          ns.Debug.print("removing droptimizer '%s' (spec %s) from '%s'", simId, tostring(specId), charKey)
+          sims[simId] = nil
         end
       end
+      if not next(sims) then
+        specs[specId] = nil
+      end
     end
+  end
 
-    -- characters whose group is still in the file but who are no longer part of it. clear the
-    -- entry rather than removing it: mapping.lua only rejects incoming droptimizer data when it
-    -- already holds a newer entry, so a nil entry would let that character sync their stale copy
-    -- straight back to us. the cleanup sweep in database.lua reaps the empty shell later.
-    for charKey, charDB in pairs(WowUtilsDB.droptimizerData) do
-      if charDB.groupId and incomingGroups[charDB.groupId] and not incomingChars[charKey] then
-        if (charDB.specs and next(charDB.specs)) or (charDB.wishlist and next(charDB.wishlist)) then
-          ns.Debug.print("clearing droptimizer data for '%s', no longer part of group '%s'", charKey, charDB.groupId)
-          if charDB.specs then wipe(charDB.specs) end
-          if charDB.wishlist then wipe(charDB.wishlist) end
-          if (charDB.lastUpdate or 0) < t.writtenAt then
-            charDB.lastUpdate = t.writtenAt
-          end
+  -- characters whose group is still in the file but who are no longer part of it. clear the
+  -- entry rather than removing it: mapping.lua only rejects incoming droptimizer data when it
+  -- already holds a newer entry, so a nil entry would let that character sync their stale copy
+  -- straight back to us. the cleanup sweep in database.lua reaps the empty shell later.
+  for charKey, charDB in pairs(WowUtilsDB.droptimizerData) do
+    if charDB.groupId and incomingGroups[charDB.groupId] and not incomingChars[charKey] then
+      if (charDB.specs and next(charDB.specs)) or (charDB.wishlist and next(charDB.wishlist)) then
+        ns.Debug.print("clearing droptimizer data for '%s', no longer part of group '%s'", charKey, charDB.groupId)
+        if charDB.specs then wipe(charDB.specs) end
+        if charDB.wishlist then wipe(charDB.wishlist) end
+        if (charDB.lastUpdate or 0) < t.writtenAt then
+          charDB.lastUpdate = t.writtenAt
         end
       end
     end
   end
 
   WowUtilsDB.lastDataImport = t.writtenAt
+  if ns.IsForever then
+    WowUtilsDB.localData.wishlistsRegion = ns.me.regionId
+  end
   ns.forceDroptimizerReimport = nil
 end
 ns.dataImport.ImportDroptimizers()
