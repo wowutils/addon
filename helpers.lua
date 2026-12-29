@@ -316,6 +316,7 @@ end
 do
   -- rings, trinkets and one hand weapons resolve to their first slot
   -- INVTYPE_BAG, INVTYPE_PROFESSION_TOOL, INVTYPE_PROFESSION_GEAR and INVTYPE_EQUIPABLESPELL_* have no single slot
+  local rangedSlot = ns.IsForever and INVSLOT_RANGED or INVSLOT_MAINHAND -- ranged weapons go to the main hand on retail
   local equipLocToInvSlotId = {
     ["INVTYPE_HEAD"] = INVSLOT_HEAD,
     ["INVTYPE_NECK"] = INVSLOT_NECK,
@@ -334,9 +335,10 @@ do
     ["INVTYPE_WEAPON"] = INVSLOT_MAINHAND,
     ["INVTYPE_2HWEAPON"] = INVSLOT_MAINHAND,
     ["INVTYPE_WEAPONMAINHAND"] = INVSLOT_MAINHAND,
-    ["INVTYPE_RANGED"] = INVSLOT_MAINHAND, -- ranged weapons go to the main hand on retail
-    ["INVTYPE_RANGEDRIGHT"] = INVSLOT_MAINHAND,
-    ["INVTYPE_THROWN"] = INVSLOT_MAINHAND,
+    ["INVTYPE_RANGED"] = rangedSlot,
+    ["INVTYPE_RANGEDRIGHT"] = rangedSlot,
+    ["INVTYPE_THROWN"] = rangedSlot,
+    ["INVTYPE_RELIC"] = ns.IsForever and INVSLOT_RANGED or nil,
     ["INVTYPE_WEAPONOFFHAND"] = INVSLOT_OFFHAND,
     ["INVTYPE_SHIELD"] = INVSLOT_OFFHAND,
     ["INVTYPE_HOLDABLE"] = INVSLOT_OFFHAND,
@@ -459,7 +461,7 @@ function ns.helpers.IsNewerAddonVersion(version1, version2)
   return _compare1.patch > _compare2.patch
 end
 
--- the slug Forever_GetSlug builds, from "Name", "Name Surname" or "Name-Surname". lower() only folds ascii
+-- one spelling to compare names by, from "Name", "Name Surname" or "Name-Surname". lower() only folds ascii
 function ns.helpers.NormalizeCharacterName(name)
   if type(name) ~= "string" then return nil end
   local slug = name:gsub("^[%s%-]+", ""):gsub("[%s%-]+$", ""):gsub("[%s%-]+", "-"):lower()
@@ -494,6 +496,11 @@ function ns.helpers.Forever_GetSlug(unit)
   if not firstName or firstName == UNKNOWNOBJECT then return nil end
   if not lastName or lastName == "" then return firstName:lower() end
   return (firstName .. "-" .. lastName):lower()
+end
+
+-- the slug Forever_GetSlug builds, from "Name Surname" or "Name-Surname"
+function ns.helpers.Forever_GetSlugFromName(name)
+  return (name:gsub(" ", "-", 1):lower())
 end
 
 -- nil while the client keeps who a unit is secret, a secret name can't be compared or joined

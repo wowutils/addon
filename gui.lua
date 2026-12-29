@@ -572,12 +572,12 @@ local function BuildDetailTextForDroptimizer(entry)
   local lines = {}
   ---@type wowutilsDroptimizerData
   local data = entry.data
-  tinsert(lines, "Droptimizer details")
+  tinsert(lines, ns.IsForever and "Wishlist details" or "Droptimizer details")
   tinsert(lines, "-------------------")
   tinsert(lines, "Key: " .. tostring(entry.key or "-"))
   tinsert(lines, "Character: " .. tostring(data.characterName or "-"))
-  tinsert(lines, "Realm ID: " .. tostring(data.realmId or "-"))
   if ns.IsRetail then -- realm data isn't loaded on forever
+    tinsert(lines, "Realm ID: " .. tostring(data.realmId or "-"))
     tinsert(lines, "Server Slug:" .. ns.GetRealmSlug(data.region, data.realmId))
   end
   tinsert(lines, "Region: " .. tostring(data.region or "-"))
@@ -589,7 +589,9 @@ local function BuildDetailTextForDroptimizer(entry)
     wishlistItemsFound = true
     ---@cast v wowutilsDroptimizerData_wishlistItem
     tinsert(lines, pad(sformat("%s %s", (select(2, C_Item.GetItemInfo(v.itemId))) or UNKNOWN, ns.helpers.GetFormatedLastUpdateTime(v.updated or 0))))
-    tinsert(lines, pad(GetDifficultyInfo(v.difficultyId) or UNKNOWN, 2))
+    if ns.IsRetail then
+      tinsert(lines, pad(GetDifficultyInfo(v.difficultyId) or UNKNOWN, 2))
+    end
     tinsert(lines, pad("Note: " .. (v.note or "N/A"), 2))
     tinsert(lines, pad("Priority: " .. (v.priority or "N/A"), 2))
   end
@@ -597,6 +599,7 @@ local function BuildDetailTextForDroptimizer(entry)
     tinsert(lines, pad("none"))
   end
 
+  if ns.IsForever then return table.concat(lines, "\n") end -- no sims there
   tinsert(lines, "Sims")
   local droptimizerItemsFound = false
   for specId, specSims in pairs(data.specs) do
@@ -2690,7 +2693,7 @@ function GUI:Create()
   local tabDefs = {
     { name = "General", panel = generalPanel },
     { name = "Roster", panel = rosterPanel, refresh = rosterRefresh },
-    { name = "Droptimizer", panel = droptimizerPanel, refresh = droptimizerRefresh },
+    { name = ns.IsForever and "Wishlists" or "Droptimizer", panel = droptimizerPanel, refresh = droptimizerRefresh },
     { name = "Reserves", panel = reservesPanel, refresh = self.reservesRefresh },
     { name = "Loot", panel = lootOptionsPanel, refresh = lootOptionsRefresh },
     { name = "Notifications", panel = notificationsPanel },

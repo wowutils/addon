@@ -114,6 +114,7 @@ end
 ---@field reserves wowutils_reservesStore soft reserve lists and their log, forever only
 ---@field awards table<string, wowutils_award> keyed by award id, forever only
 ---@field presence table<string, wowutils_presence> raid members per list code, forever only
+---@field wishlistsRegion number? region the last import took wishlists for, forever only
 
 ---@class wowutilsLocalData_lootWindowData
 ---@field seen number
@@ -217,10 +218,9 @@ end
 ---@field groupId string? last import group this character belonged to
 
 ---@class wowutilsDroptimizerData_forever
----@field specs table<number, table<string, wowutilsDroptimizerData_sims>>
+---@field specs table<number, table<string, wowutilsDroptimizerData_sims>> always empty, there are no sims
 ---@field characterName string
 ---@field lastUpdate number
----@field realmId number
 ---@field region number
 ---@field class number
 ---@field wishlist table<string, wowutilsDroptimizerData_wishlistItem>
@@ -439,6 +439,10 @@ if ns.IsForever then
       table.remove(reserves.log, 1)
     end
     localData.softresLog = nil
+  end
+  -- 1.0.12 and older read the file without its wishlists, and an import only takes the region we're on
+  if localData.wishlistsRegion ~= ns.me.regionId then -- added on 1.0.13, set by the import
+    ns.forceDroptimizerReimport = true
   end
   -- awards and presence stay top level, the desktop app reads them there
   if not localData.awards then -- added on 1.0.13
@@ -995,6 +999,10 @@ do
   for k in pairs(toDelete) do
     ns.Debug.print("removing stale droptimizer data for '%s'", k)
     WowUtilsDB.droptimizerData[k] = nil
+  end
+  -- wishlists don't expire, take back what the file still has
+  if ns.IsForever and next(toDelete) then
+    ns.forceDroptimizerReimport = true
   end
   wipe(toDelete)
   if ns.IsRetail then
