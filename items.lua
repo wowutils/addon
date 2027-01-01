@@ -94,7 +94,7 @@ local function handleItemOnLoad(item, target, itemLink, instantItemData)
   --some sections only care about epic items
   local itemLevel = item:GetCurrentItemLevel()
   local isLowItemLevel = (itemLevel or 0) < ns.config.itemCacheMinIlvl
-  local potentialIgnore = isLowItemLevel or ((item:GetItemQuality() or 0) >= ns.config.bagCacheMinQuality)
+  local potentialIgnore = isLowItemLevel or ((item:GetItemQuality() or 0) < ns.config.bagCacheMinQuality)
   local cache = tempItemCache[target]
   if target == ns.enums.itemCacheType.warbank then
     if true then return end -- left here so its easy to enable once we want it
