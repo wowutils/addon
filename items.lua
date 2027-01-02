@@ -210,7 +210,8 @@ do
 end
 do
   --local warbankTabs = {Enum.BagIndex.AccountBankTab_1, Enum.BagIndex.AccountBankTab_2, Enum.BagIndex.AccountBankTab_3, Enum.BagIndex.AccountBankTab_4, Enum.BagIndex.AccountBankTab_5}
-  local bankTabs = { Enum.BagIndex.CharacterBankTab_1, Enum.BagIndex.CharacterBankTab_2, Enum.BagIndex.CharacterBankTab_3, Enum.BagIndex.CharacterBankTab_4, Enum.BagIndex.CharacterBankTab_5, Enum.BagIndex.CharacterBankTab_6 }
+  local bankTabs = ns.IsRetail and { Enum.BagIndex.CharacterBankTab_1, Enum.BagIndex.CharacterBankTab_2, Enum.BagIndex.CharacterBankTab_3, Enum.BagIndex.CharacterBankTab_4, Enum.BagIndex.CharacterBankTab_5, Enum.BagIndex.CharacterBankTab_6 } or
+    { Enum.BagIndex.CharacterBankTab_1, Enum.BagIndex.CharacterBankTab_2, Enum.BagIndex.CharacterBankTab_3, Enum.BagIndex.CharacterBankTab_4, Enum.BagIndex.CharacterBankTab_5, Enum.BagIndex.CharacterBankTab_6, Enum.BagIndex.CharacterBankTab_7, Enum.BagIndex.CharacterBankTab_8, Enum.BagIndex.CharacterBankTab_9 }
   local bankTimer
   function private.ScanBank()
     if not C_Bank.CanViewBank(Enum.BankType.Character) then return end
@@ -221,7 +222,7 @@ do
         local itemLink = C_Container.GetContainerItemLink(bagID, invID)
         if itemLink then
           local instantItemData = { C_Item.GetItemInfoInstant(itemLink) }
-          if instantItemData[6] == Enum.ItemClass.Weapon or instantItemData[6] == Enum.ItemClass.Armor then
+          if ns.config.itemCacheClasses[instantItemData[6]] then
             local item = Item:CreateFromBagAndSlot(bagID, invID)
             if not item:IsItemEmpty() then
               item:ContinueOnItemLoad(function() handleItemOnLoad(item, ns.enums.itemCacheType.bank, itemLink, instantItemData) end)
@@ -258,7 +259,7 @@ do
         local itemLink = C_Container.GetContainerItemLink(bagID, invID)
         if itemLink then
           local instantItemData = { C_Item.GetItemInfoInstant(itemLink) }
-          if instantItemData[6] == Enum.ItemClass.Weapon or instantItemData[6] == Enum.ItemClass.Armor then
+          if ns.config.itemCacheClasses[instantItemData[6]] then
             local item = Item:CreateFromBagAndSlot(bagID, invID)
             if not item:IsItemEmpty() then
               item:ContinueOnItemLoad(function() handleItemOnLoad(item, ns.enums.itemCacheType.bags, itemLink, instantItemData) end)
@@ -300,7 +301,7 @@ do
       return
     end
     wipe(tempItemCache[ns.enums.itemCacheType.equipped])
-    for _, slot in pairs({ INVSLOT_HEAD, INVSLOT_NECK, INVSLOT_SHOULDER, INVSLOT_CHEST, INVSLOT_WAIST, INVSLOT_LEGS, INVSLOT_FEET, INVSLOT_WRIST, INVSLOT_HAND, INVSLOT_FINGER1, INVSLOT_FINGER2, INVSLOT_TRINKET1, INVSLOT_TRINKET2, INVSLOT_BACK, INVSLOT_MAINHAND, INVSLOT_OFFHAND }) do
+    for _, slot in pairs({ INVSLOT_HEAD, INVSLOT_NECK, INVSLOT_SHOULDER, INVSLOT_CHEST, INVSLOT_WAIST, INVSLOT_LEGS, INVSLOT_FEET, INVSLOT_WRIST, INVSLOT_HAND, INVSLOT_FINGER1, INVSLOT_FINGER2, INVSLOT_TRINKET1, INVSLOT_TRINKET2, INVSLOT_BACK, INVSLOT_MAINHAND, INVSLOT_OFFHAND, INVSLOT_RANGED }) do
       local item = Item:CreateFromEquipmentSlot(slot)
       if not item:IsItemEmpty() then
         item:ContinueOnItemLoad(function() handleItemOnLoad(item, ns.enums.itemCacheType.equipped, slot) end)
