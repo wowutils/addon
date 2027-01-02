@@ -301,6 +301,8 @@ do
     local profile, fightStyle, targets = (rest or simKey):match("^(.-)%-([^-]*)%-(%d+)$")
     if not profile then return source, rest or simKey, "" end
     local style = fightStyle ~= "0" and prettyKey(fightStyle) or nil
+    -- 0 is a sim whose target count the site does not say (wowsims)
+    if targets == "0" then return source, prettyKey(profile), style or "" end
     local targetText = targets == "1" and "1 target" or (targets .. " targets")
     return source, prettyKey(profile), style and sformat("%s · %s", style, targetText) or targetText
   end
