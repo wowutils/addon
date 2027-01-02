@@ -25,6 +25,10 @@ if ns.IsRetail then
     droptimizerKeepTime = 14*24*60*60, -- 14 days. shared by the import and the cleanup sweep so the two can't fight over the same sims
     itemCacheSync = true,
     itemCacheMinIlvl = 292, -- items below this are left out of the item cache, equipped items are always cached
+    itemCacheClasses = { -- bag and bank items of other classes are left out of the item cache
+      [Enum.ItemClass.Weapon] = true,
+      [Enum.ItemClass.Armor] = true,
+    },
     guiIlvlFilter = 250, -- roster "Hide Low ilvl characters" cutoff, compared against the median watermark
     watermarks = {
       startingPoint = 250,
@@ -119,6 +123,11 @@ else -- addon is only loaded on retail and forever
     droptimizerKeepTime = 14*24*60*60, -- 14 days. shared by the import and the cleanup sweep so the two can't fight over the same sims
     itemCacheSync = true,
     itemCacheMinIlvl = 45, -- items below this are left out of the item cache, equipped items are always cached
+    itemCacheClasses = { -- bag and bank items of other classes are left out of the item cache
+      [Enum.ItemClass.Weapon] = true,
+      [Enum.ItemClass.Armor] = true,
+      [Enum.ItemClass.Questitem] = true, -- tier tokens
+    },
     guiIlvlFilter = 1, -- doesnt actually do anything on Forever (at least for now)
     bagCacheMinQuality = Enum.ItemQuality.Uncommon,
     lockoutsDisabled = true,
